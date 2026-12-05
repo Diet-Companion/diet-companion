@@ -3,6 +3,7 @@ import { createApi, type FetchLike, type MissingField, type NewProduct, type Pro
 import { createDishApi, type Dish, type DishState } from "./dishApi";
 import { DishScreens } from "./DishViews";
 import { LogScreen } from "./LogScreen";
+import { LookupScreen } from "./LookupScreen";
 import { createLogApi } from "./logApi";
 import { PlanScreen } from "./PlanScreen";
 import { createPlanApi } from "./planApi";
@@ -362,6 +363,7 @@ export interface ScreenViewProps {
   onCreate: (product: NewProduct) => void;
   onAddAnother: () => void;
   onAddByHand?: () => void;
+  onAddByLookup?: () => void;
   onManualSubmit?: (values: ManualValues) => void;
   onOpenCatalog?: () => void;
   onShowView?: (view: CatalogView) => void;
@@ -403,6 +405,9 @@ export function ScreenView(props: ScreenViewProps) {
           </label>
           <button type="button" className="big-button" data-testid="add-by-hand" onClick={() => props.onAddByHand?.()}>
             Add by hand
+          </button>
+          <button type="button" className="big-button" data-testid="add-by-lookup" onClick={() => props.onAddByLookup?.()}>
+            Add by name (online)
           </button>
           <button type="button" className="big-button" data-testid="open-catalog" onClick={() => props.onOpenCatalog?.()}>
             Catalog
@@ -562,6 +567,8 @@ export function App(props: AppProps = {}) {
   const [planOpen, setPlanOpen] = useState(false);
   // The log screen (REQ-014) sits on top of the other screens while it is open.
   const [logOpen, setLogOpen] = useState(false);
+  // The add-by-lookup screen (REQ-004) sits on top of the product screens while it is open.
+  const [lookupOpen, setLookupOpen] = useState(false);
   // Until all three target ranges are saved, only the targets setup shows (REQ-009/AC-001).
   const [gate, setGate] = useState<TargetsGate>(
     () => props.initialGate ?? (initialScreen(storage).name === "login" ? OPEN : CHECKING),
@@ -775,6 +782,7 @@ export function App(props: AppProps = {}) {
     setTargetsOpen(false);
     setPlanOpen(false);
     setLogOpen(false);
+    setLookupOpen(false);
     setGate(OPEN);
     setScreen({ name: "login", error: null });
   }
@@ -846,6 +854,16 @@ export function App(props: AppProps = {}) {
             setScreen({ name: "login", error: null });
           }}
         />
+      ) : lookupOpen ? (
+        <LookupScreen
+          api={api}
+          onBack={() => setLookupOpen(false)}
+          onUnauthorized={() => {
+            clearSignedIn(storage);
+            setLookupOpen(false);
+            setScreen({ name: "login", error: null });
+          }}
+        />
       ) : dishScreen ? (
         <DishScreens
           screen={dishScreen}
@@ -875,6 +893,7 @@ export function App(props: AppProps = {}) {
           onCreate={(product) => void apply(api.createProduct(product))}
           onAddAnother={() => setScreen({ name: "add" })}
           onAddByHand={() => setScreen({ name: "manual", values: {}, errors: {}, notice: null })}
+          onAddByLookup={() => setLookupOpen(true)}
           onManualSubmit={(values) => void applyManual(values)}
           onOpenCatalog={() => void openCatalog()}
           onShowView={(view) => void openCatalog(view)}
@@ -891,7 +910,7 @@ export function App(props: AppProps = {}) {
           onCancelEdit={(product) => setScreen({ name: "product", product, confirmDelete: false })}
         />
       )}
-      {!targetsOpen && !planOpen && !logOpen && !dishScreen && screen.name === "add" ? (
+      {!targetsOpen && !planOpen && !logOpen && !lookupOpen && !dishScreen && screen.name === "add" ? (
         <>
           <button type="button" className="big-button" data-testid="open-dishes" onClick={() => void openDishes()}>
             Dishes

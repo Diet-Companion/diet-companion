@@ -1,5 +1,6 @@
 // IF-001@1.2.0 client. The fetch function and the run-id source are injected (AGENTS.md).
 // Types follow architecture/system/interfaces/IF-001/openapi-1.2.0.json.
+// addProductByLookup follows openapi-1.7.0.json.
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -100,10 +101,26 @@ export type EditResult =
   | { kind: "unauthorized" }
   | { kind: "failed"; message: string | null };
 
+/** The nutrients a lookup can leave missing, in IF-001@1.7.0 order. */
+export const LOOKUP_FIELDS = ["calories", "protein", "fat"] as const;
+export type LookupField = (typeof LOOKUP_FIELDS)[number];
+
+/** The code shown when an answer carries none (a network failure, a body without a code). */
+export const LOOKUP_FAILED_CODE = "request.failed";
+
+/** The answer to addProductByLookup (IF-001@1.7.0). */
+export type LookupResult =
+  | { kind: "saved"; product: Product }
+  | { kind: "duplicate"; message: string | null }
+  | { kind: "values_missing"; missing: LookupField[]; recognised: Recognised }
+  | { kind: "unauthorized" }
+  | { kind: "error"; code: string; message: string | null };
+
 export interface Api {
   loginOwner(password: string): Promise<LoginResult>;
   logout(): Promise<void>;
   addProductFromLabelPhoto(photo: Blob): Promise<ProductResult>;
+  addProductByLookup(name: string): Promise<LookupResult>;
   createProduct(product: NewProduct): Promise<ProductResult>;
   listProducts(state: ProductState): Promise<ListResult>;
   deleteProduct(id: string): Promise<ChangeResult>;
@@ -219,6 +236,30 @@ async function productResult(res: Response): Promise<ProductResult> {
   return { kind: "failed", message: messageOf(body) };
 }
 
+// IF-001@1.7.0 addProductByLookup: 201 saved, 409 duplicate, 422 values missing, anything else an error with its code.
+async function lookupResult(res: Response): Promise<LookupResult> {
+  const body = await readBody(res);
+  if (res.status === 201) {
+    const product = parseProduct(body);
+    return product
+      ? { kind: "saved", product }
+      : { kind: "error", code: LOOKUP_FAILED_CODE, message: null };
+  }
+  if (res.status === 401) return { kind: "unauthorized" };
+  const code = isRecord(body) && typeof body.code === "string" && body.code !== "" ? body.code : null;
+  if (res.status === 409 && code === "product.duplicate_name_shop") {
+    return { kind: "duplicate", message: messageOf(body) };
+  }
+  if (res.status === 422 && isRecord(body)) {
+    const listed = Array.isArray(body.missing) ? body.missing : [];
+    const missing = LOOKUP_FIELDS.filter((f) => listed.includes(f));
+    if (missing.length > 0) {
+      return { kind: "values_missing", missing, recognised: parseRecognised(body.recognised) };
+    }
+  }
+  return { kind: "error", code: code ?? LOOKUP_FAILED_CODE, message: messageOf(body) };
+}
+
 async function listResult(res: Response): Promise<ListResult> {
   if (res.status === 401) return { kind: "unauthorized" };
   const body = await readBody(res);
@@ -317,6 +358,19 @@ export function createApi(fetchFn: FetchLike, newRunId: () => string): Api {
         return await productResult(res);
       } catch {
         return { kind: "failed", message: null };
+      }
+    },
+
+    async addProductByLookup(name) {
+      try {
+        const res = await fetchFn("/products/lookup", {
+          method: "POST",
+          headers: headers({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ name }),
+        });
+        return await lookupResult(res);
+      } catch {
+        return { kind: "error", code: LOOKUP_FAILED_CODE, message: null };
       }
     },
 
