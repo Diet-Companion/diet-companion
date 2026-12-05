@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { createAnthropicLabelProvider } from "@diet-companion/label-reader";
+import { createAnthropicLabelProvider, createAnthropicLookupProvider } from "@diet-companion/label-reader";
 import pg from "pg";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
@@ -33,6 +33,14 @@ async function main(): Promise<void> {
         log: (message: string) => console.log(message),
       })
     : undefined;
+  // The lookup (ADR-022) uses the same key and model family. Only run id and outcome codes are logged.
+  const lookupProvider = providerKey
+    ? createAnthropicLookupProvider({
+        apiKey: providerKey,
+        model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
+        log: (message: string) => console.log(message),
+      })
+    : undefined;
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
@@ -53,6 +61,8 @@ async function main(): Promise<void> {
     },
     // Without ANTHROPIC_API_KEY, labelProvider is unset: label photos answer 502 recognition.unavailable.
     labelProvider,
+    // Likewise lookupProvider is unset: a lookup answers 502 lookup.unavailable.
+    lookupProvider,
   });
 
   // The built client sits next to the backend: <root>/backend/dist/server.js and <root>/client/dist.

@@ -20,6 +20,28 @@ export interface LabelProvider {
   readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues>;
 }
 
+/**
+ * Values a lookup by name found, per 100 g (CMP-003, ADR-022). A field is null when nothing was found for it.
+ * Calories are kcal; the others are grams.
+ */
+export interface LookupValues {
+  calories: number | null;
+  protein: number | null;
+  fat: number | null;
+  carbohydrate: number | null;
+  sugars: number | null;
+  fibre: number | null;
+  salt: number | null;
+}
+
+/**
+ * The lookup seam (ADR-022/C-003): look a product up by its trimmed name. A failure throws a LabelProviderError.
+ * The Claude provider implements it; tests pass the fake from the testing entry.
+ */
+export interface ProductLookupProvider {
+  lookupProduct(name: string, runId?: string): Promise<LookupValues>;
+}
+
 export {
   DEFAULT_MODEL,
   LabelProviderError,
@@ -28,3 +50,10 @@ export {
   type FetchLike,
   type LabelProviderErrorCode,
 } from "./anthropic-provider.js";
+
+export {
+  LOOKUP_INSTRUCTION,
+  LOOKUP_SEARCH_TOOL,
+  createAnthropicLookupProvider,
+  type AnthropicLookupProviderOptions,
+} from "./anthropic-lookup.js";

@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import multipart from "@fastify/multipart";
+import type { ProductLookupProvider } from "@diet-companion/label-reader";
 import { randomUUID } from "node:crypto";
 import { createAuth, type AuthDeps } from "./auth/auth.js";
 import { registerCloseRoutes } from "./close.js";
@@ -11,6 +12,7 @@ import { InMemoryPlanStore } from "./in-memory-plan-store.js";
 import { registerLogRoutes } from "./log.js";
 import { registerPlanRoutes } from "./plan.js";
 import type { PlanStore } from "./plan-store.js";
+import { registerLookupRoutes } from "./product-lookup.js";
 import {
   InMemoryProductStore,
   MAX_PHOTO_BYTES,
@@ -35,6 +37,8 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
    * it takes precedence over isOwner. With neither, every product request is refused (fail closed).
    */
   auth?: AuthDeps;
+  /** The lookup seam (IF-001@1.7.0 addProductByLookup, ADR-022). Absent: a lookup answers 502 lookup.unavailable. */
+  lookupProvider?: ProductLookupProvider;
   /** The dish storage seam (IF-001@1.3.0 dish routes). Default: an in-memory store. */
   dishStore?: DishStore;
   /** The target range storage seam (IF-001@1.4.0). Default: an in-memory store. */
@@ -105,6 +109,12 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     labelProvider: options.labelProvider,
     isOwner,
     clock: options.clock,
+  });
+  // IF-001@1.7.0 addProductByLookup.
+  registerLookupRoutes(app, {
+    store: products,
+    lookupProvider: options.lookupProvider,
+    isOwner,
   });
   const dishes = options.dishStore ?? new InMemoryDishStore(randomUUID);
   registerDishRoutes(app, {
