@@ -1,10 +1,10 @@
 // API test support (S-QA-004 API layer, S-TESTAB-002/-004/-008). Every test file gets its own PostgreSQL schema,
 // migrated from scratch, and the real backend built in-process with the real stores and the real Owner login.
-// External services are faked at their seams: the label provider (CMP-003) and the clock.
+// External services are faked at their seams: the label provider (CMP-003), the lookup provider and the clock.
 // Needs DATABASE_URL, a throwaway test database (CI's integration job provides one).
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { LabelProvider, LabelValues } from "@diet-companion/label-reader";
+import type { LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { buildApp } from "../../../backend/src/app.js";
@@ -17,9 +17,17 @@ import { PostgresProductStore } from "../../../backend/src/postgres-store.js";
 /** Cheap scrypt parameters: the test Owner password is synthetic and lives for one test file. */
 const TEST_SCRYPT = { N: 1024, r: 8, p: 1 };
 
+/** What the fake lookup provider finds for one name: the values found (keys left out are not found). */
+export type LookupFound = Partial<LookupValues>;
+
 export interface ApiOptions {
   /** What the fake label provider reads from any photo, or an error it throws. Default: no provider. */
   label?: LabelValues | Error;
+  /**
+   * The fake lookup provider: found values per name (letter case and extra spaces ignored; a name not listed, or a
+   * key left out, is not found), or an Error that makes every lookup fail. Default: no provider.
+   */
+  lookup?: Record<string, LookupFound> | Error;
   /** The clock seam. Default: the system clock. */
   now?: () => Date;
 }
@@ -28,6 +36,8 @@ export interface Api {
   app: FastifyInstance;
   /** The synthetic Owner password of this file's app. */
   password: string;
+  /** How many times the fake lookup provider has been called. */
+  readonly lookupCalls: number;
   /** Logs in as the Owner; later requests carry the session cookie. */
   login(): Promise<void>;
   /** Forgets the session cookie, so requests are anonymous. */
@@ -37,6 +47,10 @@ export interface Api {
   /** Sends a label photo to POST /products/label-photo as multipart. */
   labelPhoto(bytes: Uint8Array): Promise<LightMyRequestResponse>;
   close(): Promise<void>;
+}
+
+function lookupKey(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 export async function startApi(options: ApiOptions = {}): Promise<Api> {
@@ -66,6 +80,32 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
           },
         };
 
+  let lookupCalls = 0;
+  const lookupOption = options.lookup;
+  const scripted = new Map<string, LookupFound>();
+  if (lookupOption !== undefined && !(lookupOption instanceof Error)) {
+    for (const [name, found] of Object.entries(lookupOption)) scripted.set(lookupKey(name), found);
+  }
+  const lookupProvider: ProductLookupProvider | undefined =
+    lookupOption === undefined
+      ? undefined
+      : {
+          lookupProduct: async (name: string): Promise<LookupValues> => {
+            lookupCalls += 1;
+            if (lookupOption instanceof Error) throw lookupOption;
+            const found = scripted.get(lookupKey(name)) ?? {};
+            return {
+              calories: found.calories ?? null,
+              protein: found.protein ?? null,
+              fat: found.fat ?? null,
+              carbohydrate: found.carbohydrate ?? null,
+              sugars: found.sugars ?? null,
+              fibre: found.fibre ?? null,
+              salt: found.salt ?? null,
+            };
+          },
+        };
+
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
     dishStore: new PostgresDishStore(pool, randomUUID),
@@ -75,6 +115,7 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
       passwordHash: await hashPassword(password, TEST_SCRYPT),
     },
     labelProvider,
+    lookupProvider,
     clock: options.now,
   });
   await app.ready();
@@ -86,6 +127,9 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
   return {
     app,
     password,
+    get lookupCalls() {
+      return lookupCalls;
+    },
     async login() {
       const res = await app.inject({ method: "POST", url: "/auth/login", payload: { password } });
       if (res.statusCode !== 204) throw new Error(`login failed: ${res.statusCode}`);
