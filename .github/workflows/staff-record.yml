@@ -1,0 +1,122 @@
+# Staff record level (S-DEVOPS-018, S-DEVOPS-059, S-DEVOPS-060). TEMPLATE shipped in staff `templates/`.
+# The human copies it, unchanged except for the STAFF_SHA pin, to .github/workflows/staff-record.yml in each
+# repo that produces records (product, staff, staff-evals-private). HUMAN-AUTHORED (S-GEN-025): only the
+# human edits and merges it.
+#
+# A reusable workflow, so the level is its own file and its `job_workflow_ref` claim names it (S-DEVOPS-018).
+# It holds the ledger writer app token and the hand-off private key, and nothing else: no GITHUB_TOKEN
+# permission, no product checkout, no model, no PR code (S-DEVOPS-023). It runs base code only, from
+# staff-core at the pinned commit.
+#
+# How a producing workflow calls it, as a job that needs the producing job in the same run:
+#
+#   jobs:
+#     write:                                    # the producing job (trusted pool, base code only)
+#       outputs:
+#         ciphertext: ${{ steps.seal.outputs.ciphertext }}
+#         count: ${{ steps.seal.outputs.count }}
+#       steps:
+#         ...
+#         - name: Seal the run record for the record job (S-DEVOPS-060)
+#           id: seal
+#           if: always()
+#           run: python3 staff/harness/run_record.py seal --record "$WORK/run-record.json"
+#     record:
+#       needs: [gate, write]
+#       if: always() && needs.gate.outputs.allowed == 'true'
+#       permissions: {}
+#       uses: ./.github/workflows/staff-record.yml
+#       with:
+#         producer: agent                       # router | agent | mutation-gate | check | interview | ops | eval
+#         ciphertext: ${{ needs.write.outputs.ciphertext }}
+#         count: ${{ needs.write.outputs.count }}
+#
+# The ciphertext is safe to print: the step log shows it expanded, and only the private key opens it. The
+# plaintext never reaches a log, output, artifact or step summary (S-DEVOPS-059): record.py prints counts only.
+# A missing or mismatched hand-off fails this job, and so the run (S-DEVOPS-060 Order).
+#
+# No concurrency group, on purpose: a group keeps one pending run and cancels the rest, which would lose
+# hand-offs without a count (Assumptions item 26). Each entry is one atomic issue comment.
+#
+# Human setup (docs/measurement.md, "Record level"):
+#   - environment `record`, deployment branches restricted to the default branch, holding:
+#       secret   LEDGER_WRITER_APP_PRIVATE_KEY   the ledger writer app's private key
+#       secret   HANDOFF_PRIVATE_KEY             the hand-off private key (handoff.py keygen)
+#       variable LEDGER_WRITER_APP_ID            the ledger writer app's ID
+#   - the ledger writer app installed on the ledger repo only, with issues: write and nothing else.
+name: staff-record
+
+on:
+  workflow_call:
+    inputs:
+      producer:
+        description: "Who produced the hand-off (S-DEVOPS-060 Producers): router, agent, mutation-gate, check, interview, ops or eval"
+        required: true
+        type: string
+      ciphertext:
+        description: The producer's sealed records, base64 (handoff.py)
+        required: true
+        type: string
+      count:
+        description: The producer's plain record count
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  # Pinned staff commit (S-GEN-016), the same pin as the calling workflows.
+  STAFF_SHA: 1a4036fbf29f7edbad1a5a8597d194a76ce7b2b2
+  STAFF_REPO: Diet-Companion/staff
+  # The ledger repo (S-DEVOPS-059, Assumptions item 23), in this repo's org.
+  LEDGER_REPO: staff-ledger
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60   # starting value (S-DEVOPS-060, Assumptions item 32)
+    environment: record   # main-restricted; holds the writer key and the hand-off key (Assumptions item 30)
+    permissions: {}
+    steps:
+      # Only the staff harness, fetched anonymously at the pinned commit.
+      - name: Fetch the staff harness at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q staff
+          git -C staff fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$STAFF_SHA"
+          git -C staff checkout -q FETCH_HEAD
+          [ "$(git -C staff rev-parse HEAD)" = "$STAFF_SHA" ]
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned harness dependencies (S-SEC-009)
+        run: python3 -m pip install --no-deps --only-binary ':all:' -q -r staff/harness/requirements.txt
+
+      # The writer token: issues write on the ledger repo only (S-DEVOPS-059). The action revokes it when
+      # the job ends.
+      - name: Mint the ledger writer token (issues write, ledger repo only)
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.LEDGER_WRITER_APP_ID }}
+          private-key: ${{ secrets.LEDGER_WRITER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ env.LEDGER_REPO }}
+          permission-issues: write
+
+      # The hand-off comes in through env only, never argv. The writer login is the minted app's own bot
+      # account, so only its issues and comments are trusted when the step reads the ledger.
+      - name: Record (decrypt, validate, actor check, redact, route, append; counts only)
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          STAFF_LEDGER_WRITER: ${{ steps.app-token.outputs.app-slug }}[bot]
+          STAFF_HANDOFF_CIPHERTEXT: ${{ inputs.ciphertext }}
+          STAFF_HANDOFF_COUNT: ${{ inputs.count }}
+          STAFF_HANDOFF_PRIVATE_KEY: ${{ secrets.HANDOFF_PRIVATE_KEY }}
+          PRODUCER: ${{ inputs.producer }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          python3 staff/harness/record.py --producer "$PRODUCER" --ledger "$OWNER/$LEDGER_REPO" \
+            --operators staff/governance/operators.yml
