@@ -38,7 +38,7 @@ env:
   STAFF_REPO: Diet-Companion/staff
   # Pinned staff commit for the harvest script, the identity list and the code lists. `<pin>` fails
   # closed; the human pins it to the staff commit that ships harness/experience_harvest.py.
-  STAFF_SHA: c5bcdef7a9d2ee6dfc4bb03182ab89826af4f891
+  STAFF_SHA: f43c353e3a9eea11c890341251c5fed6190ab61e
   # The record level's pin (templates/record-job.yml). Pin it to the same commit: the ledger schema there
   # must accept the harvest's records.
   RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315
@@ -132,7 +132,8 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/harvest"
           sealed="$RUNNER_TEMP/harvest-seal-output"
-          expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["records"])' "$out/counts.json")"
+          # handoff = the experience records plus the run's harvest_counts record (S-DEVOPS-060).
+          expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["handoff"])' "$out/counts.json")"
           python3 staff/harness/handoff.py seal --in "$out/records.json" --github-output "$sealed"
           grep -Eq "^count=${expected}\$" "$sealed" || { echo "::error::sealed count differs from the harvest count"; exit 1; }
           # Two lines: the base64 ciphertext and the count. Never the records themselves.
