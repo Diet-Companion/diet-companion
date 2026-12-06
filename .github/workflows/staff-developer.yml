@@ -76,7 +76,7 @@ env:
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
-  RECORD_STAFF_SHA: c5bcdef7a9d2ee6dfc4bb03182ab89826af4f891
+  RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315
   CLAUDE_CODE_VERSION: 2.1.329
   DEVELOPER_BOT_LOGIN: diet-companion-engineering[bot]
   # S-DEV-033 starting value: $6 and 45 minutes. Runs bill to the operator's Claude subscription,
