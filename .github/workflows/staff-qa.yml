@@ -45,7 +45,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: 94763f80ddf56bbeaa668c63d45212ecbfe7f48e
+  STAFF_SHA: 67e4d1ce4d2d00e6383a1b674fefb92c347744e3
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
