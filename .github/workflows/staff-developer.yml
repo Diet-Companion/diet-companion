@@ -25,6 +25,9 @@
 #          shape-checked sandbox result. It renders one comment per draft (S-DEV-022), linking the PR at
 #          stage 2, and requirement-defect items on the requirement's own ticket (S-DEV-008). On a PR
 #          round it also posts a short note on the PR, in fixed text with links only.
+#   record The record level (S-DEVOPS-060), only when vars.RECORD_ENABLED is 'true': the write job seals
+#          the final run record at RECORD_STAFF_SHA, and staff-record.yml opens it and appends it to
+#          the ledger. A failed seal fails the record job, never the agent's own jobs.
 #
 # Starts when (S-DEV-006):
 #   - an operator applies `dev:implement`, `dev:fix` or `dev:bootstrap` to an issue, or comments
@@ -71,6 +74,9 @@ env:
   # merges, and later to a release tag's commit.
   STAFF_SHA: 7a26ad80d9d441557bfd33ab322ad9bd174a0393
   STAFF_REPO: Diet-Companion/staff
+  # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
+  # STAFF_SHA above stays the agent's own pin; staff-record.yml carries its own pin too.
+  RECORD_STAFF_SHA: 1a4036fbf29f7edbad1a5a8597d194a76ce7b2b2
   CLAUDE_CODE_VERSION: 2.1.329
   DEVELOPER_BOT_LOGIN: diet-companion-engineering[bot]
   # S-DEV-033 starting value: $6 and 45 minutes. Runs bill to the operator's Claude subscription,
@@ -874,6 +880,11 @@ jobs:
       CHECK_ROUND: ${{ needs.gate.outputs.check_round }}
       PUSHED: ${{ needs.publish.outputs.pushed || 'false' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+    outputs:
+      # The sealed run record for the record job (S-DEVOPS-060). Ciphertext only, safe to print.
+      ciphertext: ${{ steps.seal.outputs.ciphertext }}
+      count: ${{ steps.seal.outputs.count }}
+      seal_failed: ${{ steps.seal.outputs.seal_failed }}
     steps:
       # Only the staff harness, fetched anonymously at the pinned commit. No product checkout.
       - name: Fetch the staff harness at the pinned commit
@@ -1030,3 +1041,61 @@ jobs:
           gh workflow run staff-developer.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" \
             -f issue="$ISSUE" -f fixup_round="$next"
           echo "Dispatched fix-up round $next of $FIXUP_ROUNDS for #$ISSUE."
+
+      # The record level (S-DEVOPS-060): seal the final run record, comment URLs included, for the
+      # record job. Last in the job and never failing it, so the agent's work and every step above
+      # are unchanged. A failed seal hands the record job an empty ciphertext with count 1, which it
+      # fails closed on, so the run ends failed and the digest sees it (S-DEVOPS-060 Order).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: always() && vars.RECORD_ENABLED == 'true'
+        continue-on-error: true
+        with:
+          python-version: "3.12"
+      - name: Seal the run record for the record job (S-DEVOPS-060)
+        id: seal
+        if: always() && vars.RECORD_ENABLED == 'true'
+        env:
+          RECORD_FILE: ${{ runner.temp }}/developer/run-record.json
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RECORD_FILE" ]; then
+            echo "No run record in this job; nothing to seal."
+            exit 0
+          fi
+          # The staff harness at the record pin, fetched anonymously into its own directory, and only
+          # the sealing pins (PyNaCl, cffi, pycparser), exact, from its requirements (S-SEC-009).
+          # STAFF_REASON_FILE is dropped so a failed seal can't change this job's reason code.
+          sealed="$RUNNER_TEMP/record-seal-output"
+          pins="$RUNNER_TEMP/record-requirements.txt"
+          if git init -q staff-record \
+            && git -C staff-record fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$RECORD_STAFF_SHA" \
+            && git -C staff-record checkout -q FETCH_HEAD \
+            && [ "$(git -C staff-record rev-parse HEAD)" = "$RECORD_STAFF_SHA" ] \
+            && grep -E '^(PyNaCl|cffi|pycparser)==' staff-record/harness/requirements.txt > "$pins" \
+            && [ "$(wc -l < "$pins")" -eq 3 ] \
+            && python3 -m pip install --no-deps --only-binary ':all:' -q -r "$pins" \
+            && env -u STAFF_REASON_FILE python3 staff-record/harness/run_record.py seal \
+                 --record "$RECORD_FILE" --github-output "$sealed" \
+            && grep -Eq '^count=1$' "$sealed"; then
+            # Two lines: the base64 ciphertext and the count. Never the record itself.
+            cat "$sealed" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Sealing the run record failed. The record job fails this run (S-DEVOPS-060)."
+            { echo "count="; echo "seal_failed=true"; } >> "$GITHUB_OUTPUT"
+          fi
+
+  # The record level (S-DEVOPS-018, S-DEVOPS-060): opens the sealed run record and appends it to the
+  # ledger, from base code only (staff-record.yml). Runs only for a real run whose write job sealed or
+  # failed to seal. A failed seal arrives as an empty ciphertext with count 1: record.py fails closed
+  # (handoff_invalid), so the run ends failed while the agent's own work stands.
+  record:
+    needs: [gate, write]
+    if: >-
+      always() && vars.RECORD_ENABLED == 'true' && needs.gate.outputs.allowed == 'true' &&
+      (needs.write.outputs.count != '' || needs.write.outputs.seal_failed == 'true')
+    permissions: {}
+    uses: ./.github/workflows/staff-record.yml
+    with:
+      producer: agent   # its run record is an agent_run
+      ciphertext: ${{ needs.write.outputs.seal_failed != 'true' && needs.write.outputs.ciphertext || '' }}
+      count: ${{ needs.write.outputs.seal_failed == 'true' && '1' || needs.write.outputs.count }}
