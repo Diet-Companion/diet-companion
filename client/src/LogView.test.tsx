@@ -98,13 +98,14 @@ describe("log view", () => {
     expect(html).toContain("(120 g)");
   });
 
-  // cites: REQ-014/AC-004
-  it("shows a dish entry whole, with no amount input", () => {
+  // cites: REQ-014/AC-022, REQ-014/AC-024
+  it("shows an old whole-dish entry with its name and Remove, and no amount input", () => {
     const dishEntry: LogEntry = { id: "e3", meal: "dinner", product: null, dish: subject("stew"), grams: null, pieces: null, weightGrams: null, caloriesPer100: null };
     const html = render(state(day(TODAY, [dishEntry])));
+    expect(html).toContain('data-kind="dish"');
     expect(html).toContain("stew");
-    expect(html).toContain("Whole dish");
-    expect(html).toContain('data-testid="log-entry-amount-e3"');
+    expect(html).toContain('data-testid="log-entry-remove-e3"');
+    expect(html).not.toContain('data-testid="log-entry-amount-e3"');
   });
 
   // cites: REQ-014/AC-006

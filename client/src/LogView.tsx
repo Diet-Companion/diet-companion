@@ -2,10 +2,10 @@ import type { Product } from "./api";
 import { canClose } from "./closeLogic";
 import { DayListControl } from "./DayList";
 import type { Dish } from "./dishApi";
+import { DishPick } from "./DishPick";
 import { EntryFields } from "./EntryFields";
 import type { LogEntry, LogMeal } from "./logApi";
 import { canShowLater } from "./logLogic";
-import { LogSplit } from "./LogSplit";
 import { amountText, type LogState } from "./logScreenLogic";
 import { MEALS, type Meal, type PlanSubject } from "./planApi";
 import { EMPTY_FORM, MEAL_LABELS, formKey, markOf, type FormValues } from "./planLogic";
@@ -25,11 +25,9 @@ export interface LogViewProps {
   onEarlier: () => void;
   onLater: () => void;
   onBack: () => void;
-  /** Dish split (REQ-014/AC-005, AC-010). */
-  onSplitOpen?: (meal: Meal) => void;
-  onSplitDish?: (meal: Meal, dishId: string) => void;
-  onSplitLine?: (meal: Meal, position: number, values: { grams: string; pieces: string }) => void;
-  onSplitSave?: (meal: Meal) => void;
+  /** Dish pick (REQ-014/AC-014): choose a dish for a meal, then add its products. */
+  onDishSelect?: (meal: Meal, dishId: string) => void;
+  onDishAdd?: (meal: Meal) => void;
   /** Close control (REQ-011/AC-001, AC-002): asks first; only confirm closes the day. */
   confirmingClose?: boolean;
   onClose?: () => void;
@@ -49,30 +47,35 @@ type RowProps = { entry: LogEntry; edit: string | undefined } & Pick<LogViewProp
 
 function EntryRow(props: RowProps) {
   const { entry } = props;
-  const subject = entry.dish ?? entry.product;
+  // An entry saved as a whole dish before IF-001 2.0.0, also a copy of one: the dish name and Remove, no amount
+  // (REQ-014/AC-022, AC-025).
+  if (entry.dish !== null && entry.product === null) {
+    return (
+      <li data-testid={`log-entry-row-${entry.id}`} data-kind="dish">
+        <span>{subjectText(entry.dish)}</span>
+        <button type="button" disabled={props.busy} onClick={() => props.onRemove(entry)} data-testid={`log-entry-remove-${entry.id}`}>
+          Remove
+        </button>
+      </li>
+    );
+  }
   return (
     <li data-testid={`log-entry-row-${entry.id}`}>
-      <span>{subject ? subjectText(subject) : ""}</span>
-      {entry.dish ? (
-        <span data-testid={`log-entry-amount-${entry.id}`}>Whole dish</span>
-      ) : (
-        <>
-          <input
-            type="text"
-            inputMode="numeric"
-            autoComplete="off"
-            aria-label={entry.pieces !== null ? "Amount in pieces" : "Amount in grams"}
-            value={props.edit ?? amountText(entry)}
-            onChange={(e) => props.onEdit(entry.id, e.target.value)}
-            data-testid={`log-entry-amount-${entry.id}`}
-          />
-          <span>{entry.pieces !== null ? "pieces" : "g"}</span>
-          {entry.pieces !== null && entry.weightGrams !== null ? <span>{`(${entry.weightGrams} g)`}</span> : null}
-          <button type="button" disabled={props.busy} onClick={() => props.onChange(entry)} data-testid={`log-entry-change-${entry.id}`}>
-            Change
-          </button>
-        </>
-      )}
+      <span>{entry.product ? subjectText(entry.product) : ""}</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        aria-label={entry.pieces !== null ? "Amount in pieces" : "Amount in grams"}
+        value={props.edit ?? amountText(entry)}
+        onChange={(e) => props.onEdit(entry.id, e.target.value)}
+        data-testid={`log-entry-amount-${entry.id}`}
+      />
+      <span>{entry.pieces !== null ? "pieces" : "g"}</span>
+      {entry.pieces !== null && entry.weightGrams !== null ? <span>{`(${entry.weightGrams} g)`}</span> : null}
+      <button type="button" disabled={props.busy} onClick={() => props.onChange(entry)} data-testid={`log-entry-change-${entry.id}`}>
+        Change
+      </button>
       <button type="button" disabled={props.busy} onClick={() => props.onRemove(entry)} data-testid={`log-entry-remove-${entry.id}`}>
         Remove
       </button>
@@ -121,22 +124,20 @@ function MealBlock(props: { meal: Meal; logMeal: LogMeal | undefined; view: LogV
           meal={meal}
           values={values}
           products={view.products}
-          dishes={view.dishes}
           onChange={(next) => view.onForm(meal, next)}
         />
         <button type="submit" disabled={view.busy} data-testid={`log-entry-save-${meal}`}>
           Add
         </button>
       </form>
-      <LogSplit
+      <DishPick
+        prefix="log"
         meal={meal}
-        form={view.state.splits?.[key]}
         dishes={view.dishes}
+        value={view.state.dishPicks?.[key] ?? ""}
         busy={view.busy}
-        onOpen={() => view.onSplitOpen?.(meal)}
-        onDish={(dishId) => view.onSplitDish?.(meal, dishId)}
-        onLine={(position, amounts) => view.onSplitLine?.(meal, position, amounts)}
-        onSave={() => view.onSplitSave?.(meal)}
+        onSelect={(dishId) => view.onDishSelect?.(meal, dishId)}
+        onAdd={() => view.onDishAdd?.(meal)}
       />
     </section>
   );

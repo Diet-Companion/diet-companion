@@ -3,15 +3,25 @@
 
 import type { Api, Product } from "./api";
 import type { Dish, DishApi } from "./dishApi";
-import type { DayResult, DaySheet, Meal, PlanApi, PlanEntry, PlanError, PlanOpenApi } from "./planApi";
-import { EMPTY_FORM, entryInput, errorText, formKey, nextDate, writeOutcome, type FormValues } from "./planLogic";
+import type { DayResult, DaySheet, Meal, PlanApi, PlanDishApi, PlanEntry, PlanError, PlanOpenApi } from "./planApi";
+import {
+  EMPTY_FORM,
+  entryInput,
+  errorText,
+  formKey,
+  nextDate,
+  withLineReasons,
+  writeOutcome,
+  type FormValues,
+} from "./planLogic";
 import type { TargetsApi } from "./targetsApi";
 
 export interface PlanDeps {
   /** getOpenDays feeds the close reminder (REQ-011); it is optional and never blocks planning. */
-  plan: PlanApi & Partial<PlanOpenApi>;
+  plan: PlanApi & Partial<PlanOpenApi> & Partial<PlanDishApi>;
   targets: Pick<TargetsApi, "getTargetRanges">;
   products: Pick<Api, "listProducts">;
+  /** Read only: a dish pick never writes a dish (ADR-025/C-003). */
   dishes: Pick<DishApi, "listDishes">;
 }
 
@@ -29,6 +39,8 @@ export interface PlanState {
   /** Typed amounts of entries, by entry id. */
   edits: Record<string, string>;
   error: ShownError | null;
+  /** The dish chosen to pick, by formKey(date, meal). */
+  dishPicks?: Record<string, string>;
 }
 
 export interface Catalogs {
@@ -105,6 +117,11 @@ export function setEdit(state: PlanState, entryId: string, text: string): PlanSt
   return { ...state, edits: { ...state.edits, [entryId]: text } };
 }
 
+/** Chooses the dish to pick for (date, meal). "" means none. */
+export function setDishPick(state: PlanState, date: string, meal: Meal, dishId: string): PlanState {
+  return { ...state, dishPicks: { ...(state.dishPicks ?? {}), [formKey(date, meal)]: dishId } };
+}
+
 // After a saved write the days are read again from the server, from the latest known today.
 async function afterWrite(deps: PlanDeps, state: PlanState): Promise<Next> {
   const days = await readDays(deps, state.today);
@@ -131,6 +148,32 @@ export async function submitEntry(deps: PlanDeps, state: PlanState, date: string
 export function amountText(entry: PlanEntry): string {
   if (entry.pieces !== null) return String(entry.pieces);
   return entry.grams !== null ? String(entry.grams) : "";
+}
+
+/**
+ * Picks the chosen dish for (date, meal): one addPlanDishProducts call, then the days are read again, so the added
+ * entries show as ordinary product entries (REQ-013/AC-009). A refusal keeps the choice and adds nothing.
+ */
+export async function pickDish(deps: PlanDeps, state: PlanState, date: string, meal: Meal): Promise<Next> {
+  const key = formKey(date, meal);
+  const dishId = state.dishPicks?.[key] ?? "";
+  if (dishId === "") return { kind: "state", state };
+  const add = deps.plan.addPlanDishProducts?.bind(deps.plan);
+  if (!add) {
+    return { kind: "state", state: { ...state, error: shown({ code: "failed", reasons: [], message: null }) } };
+  }
+  const r = await add(date, { meal, dish_id: dishId });
+  if (r.kind === "unauthorized") return { kind: "unauthorized" };
+  if (r.kind === "ok") {
+    const dishPicks = { ...(state.dishPicks ?? {}) };
+    delete dishPicks[key];
+    return afterWrite(deps, { ...state, dishPicks });
+  }
+  const error: PlanError =
+    r.kind === "refused"
+      ? withLineReasons(r.error, r.lines)
+      : { code: "failed", reasons: [], message: r.message };
+  return { kind: "state", state: { ...state, error: shown(error) } };
 }
 
 /** Changes the amount of an entry, in the unit it already has. Blank or unreadable text sends no amount. */

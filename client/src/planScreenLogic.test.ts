@@ -60,7 +60,7 @@ function fake(opts: { today?: string; closed?: string[] } = {}) {
         id: `e${n}`,
         meal: input.meal,
         product: subject(input.product_id),
-        dish: subject(input.dish_id),
+        dish: null,
         grams: input.grams ?? null,
         pieces: input.pieces ?? null,
       };
@@ -166,21 +166,6 @@ describe("plan screen controller", () => {
     expect(state.days.map((d) => d.date)).toEqual(["2026-03-11", "2026-03-12"]);
   });
 
-  // cites: REQ-013/AC-001
-  it("adds a whole dish at breakfast and 100 g of rice at lunch to tomorrow", async () => {
-    const { deps, calls } = fake();
-    let state = await opened(deps);
-    state = typed(state, "2026-03-11", "breakfast", "d:d-omelette");
-    state = stateOf(await submitEntry(deps, state, "2026-03-11", "breakfast"));
-    state = typed(state, "2026-03-11", "lunch", "p:p-rice", "100");
-    state = stateOf(await submitEntry(deps, state, "2026-03-11", "lunch"));
-    expect(calls.add[0]).toEqual({ date: "2026-03-11", input: { meal: "breakfast", dish_id: "d-omelette" } });
-    expect(calls.add[1]).toEqual({ date: "2026-03-11", input: { meal: "lunch", product_id: "p-rice", grams: 100 } });
-    expect(entriesOf(state, "2026-03-11", "breakfast")[0]?.dish?.name).toBe("omelette");
-    expect(entriesOf(state, "2026-03-11", "lunch")[0]?.grams).toBe(100);
-    expect(state.error).toBeNull();
-  });
-
   // cites: REQ-013/AC-002
   it("saves a next-day plan while today is not closed", async () => {
     const { deps, calls } = fake();
@@ -265,7 +250,7 @@ describe("plan screen controller", () => {
     expect(entriesOf(state, "2026-03-10", "lunch")).toHaveLength(0);
   });
 
-  // cites: IF-001@1.5.0#changePlanEntry, IF-001@1.5.0#removePlanEntry
+  // cites: IF-001@2.0.0#changePlanEntry, IF-001@2.0.0#removePlanEntry
   it("changes an amount in its own unit and removes an entry", async () => {
     const { deps, calls } = fake();
     let state = await opened(deps);
@@ -282,7 +267,7 @@ describe("plan screen controller", () => {
     expect(entriesOf(state, "2026-03-10", "lunch")).toHaveLength(0);
   });
 
-  // cites: IF-001@1.5.0#getDayPlan
+  // cites: IF-001@2.0.0#getDayPlan
   it("reports unauthorized when the day read is refused for login", async () => {
     const { deps } = fake();
     deps.plan.getDayPlan = async () => ({ kind: "unauthorized" });

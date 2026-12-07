@@ -79,7 +79,7 @@ function fake(opts: { today?: string; closed?: string[]; plan?: Record<string, L
       id: `e${n}`,
       meal,
       product: subject(input.product_id),
-      dish: subject(input.dish_id),
+      dish: null,
       grams: input.grams ?? null,
       pieces,
       weightGrams: pieces !== null ? pieces * 50 : (input.grams ?? null),
@@ -235,15 +235,6 @@ describe("log screen controller", () => {
     expect(calls.add[0]).toEqual({ date: T, input: { meal: "lunch", product_id: "p-soup", grams: 200 } });
     expect(entriesOf(next, "lunch").map((e) => [e.product?.name, e.grams])).toEqual([["soup", 200]]);
     expect(next.forms[`${T}|lunch`]).toBeUndefined();
-  });
-
-  // cites: REQ-014/AC-004
-  it("logs a whole dish without an amount", async () => {
-    const { calls, deps } = fake();
-    const state = typed(await opened(deps), "dinner", "d:d-omelette", "999", "9");
-    const next = stateOf(await submitEntry(deps, state, "dinner"));
-    expect(calls.add[0]?.input).toEqual({ meal: "dinner", dish_id: "d-omelette" });
-    expect(entriesOf(next, "dinner")[0]?.dish?.name).toBe("omelette");
   });
 
   // cites: REQ-014/AC-006

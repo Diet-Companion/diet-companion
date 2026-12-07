@@ -1,6 +1,7 @@
-// IF-001@1.6.0 plan operations (REQ-013): getDayPlan, addPlanEntry, changePlanEntry, removePlanEntry;
-// getOpenDays for the close reminder (REQ-011). Fetch and run id are injected.
-// Types follow architecture/system/interfaces/IF-001/openapi-1.6.0.json.
+// IF-001@2.0.0 plan operations (REQ-013): getDayPlan, addPlanEntry, changePlanEntry, removePlanEntry,
+// addPlanDishProducts (a dish prefills product entries, ADR-025); getOpenDays for the close reminder (REQ-011).
+// Fetch and run id are injected.
+// Types follow architecture/system/interfaces/IF-001/openapi-2.0.0.yaml.
 
 import type { FetchLike } from "./api";
 
@@ -15,6 +16,7 @@ export interface PlanSubject {
   replaced: boolean;
 }
 
+/** dish is set only for an entry saved as a whole dish before IF-001 2.0.0 (ADR-026/C-002). */
 export interface PlanEntry {
   id: string;
   meal: Meal;
@@ -67,10 +69,10 @@ export interface DaySheet {
   result?: DaySheetResult;
 }
 
+/** A product entry. A dish is never sent with it (ADR-026/C-001). */
 export interface NewEntryInput {
   meal: Meal;
   product_id?: string;
-  dish_id?: string;
   grams?: number;
   pieces?: number;
 }
@@ -104,6 +106,25 @@ export type RemoveResult =
   | { kind: "unauthorized" }
   | { kind: "failed"; message: string | null };
 
+/** The dish pick request (DishPick): a meal and the exact id of a selectable dish, nothing else (ADR-025/C-001). */
+export interface DishPickInput {
+  meal: Meal;
+  dish_id: string;
+}
+
+/** A refused line of EntryInvalid: zero-based dish line position, and the reason. */
+export interface LineRefusal {
+  index: number;
+  reason: string;
+}
+
+/** The outcome of a dish pick: the added entries in dish line order, or the refusal with its lines. */
+export type DishPickResult<E> =
+  | { kind: "ok"; entries: E[] }
+  | { kind: "refused"; error: PlanError; lines: LineRefusal[] }
+  | { kind: "unauthorized" }
+  | { kind: "failed"; message: string | null };
+
 /** The open days before a date, as the server sends them: oldest first (REQ-011/AC-004). */
 export type OpenDaysResult =
   | { kind: "ok"; days: string[] }
@@ -119,6 +140,10 @@ export interface PlanApi {
 
 export interface PlanOpenApi {
   getOpenDays(before: string): Promise<OpenDaysResult>;
+}
+
+export interface PlanDishApi {
+  addPlanDishProducts(date: string, input: DishPickInput): Promise<DishPickResult<PlanEntry>>;
 }
 
 export function isRecord(x: unknown): x is Record<string, unknown> {
@@ -146,6 +171,25 @@ export function parseEntry(raw: unknown): PlanEntry | null {
   const dish = parseSubject(raw.dish);
   if (product === undefined || dish === undefined) return null;
   return { id: raw.id, meal: raw.meal, product, dish, grams: amountOf(raw.grams), pieces: amountOf(raw.pieces) };
+}
+
+/** The entries of an EntryList body, in the order sent; null when the body is not one. */
+export function parseEntryList(raw: unknown): PlanEntry[] | null {
+  if (!isRecord(raw) || !Array.isArray(raw.entries)) return null;
+  const entries = raw.entries.map(parseEntry);
+  return entries.some((e) => e === null) ? null : (entries as PlanEntry[]);
+}
+
+// The refused lines of an EntryInvalid body; anything that is not {index, reason} is dropped.
+export function refusedLines(raw: unknown): LineRefusal[] {
+  const out: LineRefusal[] = [];
+  if (!isRecord(raw) || !Array.isArray(raw.lines)) return out;
+  for (const l of raw.lines) {
+    if (isRecord(l) && typeof l.index === "number" && typeof l.reason === "string") {
+      out.push({ index: l.index, reason: l.reason });
+    }
+  }
+  return out;
 }
 
 const STATUSES: readonly string[] = ["green", "yellow", "red", "no_range"];
@@ -237,7 +281,7 @@ export function refusal(status: number, body: unknown): PlanError | null {
   return { code: body.code, reasons, message: messageOf(body) };
 }
 
-export function createPlanApi(fetchFn: FetchLike, newRunId: () => string): PlanApi & PlanOpenApi {
+export function createPlanApi(fetchFn: FetchLike, newRunId: () => string): PlanApi & PlanOpenApi & PlanDishApi {
   async function send(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown } | null> {
     try {
       const headers: Record<string, string> = { "X-Run-Id": newRunId() };
@@ -297,6 +341,21 @@ export function createPlanApi(fetchFn: FetchLike, newRunId: () => string): PlanA
       if (r.status === 204) return { kind: "ok" };
       const error = refusal(r.status, r.body);
       return error ? { kind: "refused", error } : { kind: "failed", message: messageOf(r.body) };
+    },
+
+    // Only {meal, dish_id} is sent (ADR-025/C-001); on 201 the added entries are read in the order sent.
+    async addPlanDishProducts(date, input) {
+      const r = await send("POST", `${day(date)}/dish-products`, { meal: input.meal, dish_id: input.dish_id });
+      if (!r) return { kind: "failed", message: null };
+      if (r.status === 401) return { kind: "unauthorized" };
+      if (r.status === 201) {
+        const entries = parseEntryList(r.body);
+        return entries ? { kind: "ok", entries } : { kind: "failed", message: null };
+      }
+      const error = refusal(r.status, r.body);
+      return error
+        ? { kind: "refused", error, lines: refusedLines(r.body) }
+        : { kind: "failed", message: messageOf(r.body) };
     },
 
     async getOpenDays(before) {

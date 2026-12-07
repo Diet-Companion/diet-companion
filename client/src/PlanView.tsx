@@ -1,5 +1,6 @@
 import type { Product } from "./api";
 import type { Dish } from "./dishApi";
+import { DishPick } from "./DishPick";
 import { EntryFields } from "./EntryFields";
 import { MEALS, type DaySheet, type Meal, type PlanEntry, type PlanSubject } from "./planApi";
 import { EMPTY_FORM, MEAL_LABELS, formKey, markOf, type FormValues } from "./planLogic";
@@ -19,6 +20,9 @@ export interface PlanViewProps {
   onChange: (date: string, entry: PlanEntry) => void;
   onRemove: (date: string, entry: PlanEntry) => void;
   onBack: () => void;
+  /** Dish pick (REQ-013/AC-009): choose a dish for a meal, then add its products. */
+  onDishSelect?: (date: string, meal: Meal, dishId: string) => void;
+  onDishAdd?: (date: string, meal: Meal) => void;
 }
 
 function subjectText(s: PlanSubject): string {
@@ -52,34 +56,43 @@ type RowProps = { date: string; entry: PlanEntry; edit: string | undefined } & P
 
 function EntryRow(props: RowProps) {
   const { entry } = props;
-  const subject = entry.dish ?? entry.product;
+  // An entry saved as a whole dish before IF-001 2.0.0: the dish name and Remove, no amount (REQ-013/AC-017).
+  if (entry.dish !== null && entry.product === null) {
+    return (
+      <li data-testid={`plan-entry-row-${entry.id}`} data-kind="dish">
+        <span>{subjectText(entry.dish)}</span>
+        <button
+          type="button"
+          disabled={props.busy}
+          onClick={() => props.onRemove(props.date, entry)}
+          data-testid={`plan-entry-remove-${entry.id}`}
+        >
+          Remove
+        </button>
+      </li>
+    );
+  }
   return (
     <li data-testid={`plan-entry-row-${entry.id}`}>
-      <span>{subject ? subjectText(subject) : ""}</span>
-      {entry.dish ? (
-        <span data-testid={`plan-entry-amount-${entry.id}`}>Whole dish</span>
-      ) : (
-        <>
-          <input
-            type="text"
-            inputMode="numeric"
-            autoComplete="off"
-            aria-label={entry.pieces !== null ? "Amount in pieces" : "Amount in grams"}
-            value={props.edit ?? amountText(entry)}
-            onChange={(e) => props.onEdit(entry.id, e.target.value)}
-            data-testid={`plan-entry-amount-${entry.id}`}
-          />
-          <span>{entry.pieces !== null ? "pieces" : "g"}</span>
-          <button
-            type="button"
-            disabled={props.busy}
-            onClick={() => props.onChange(props.date, entry)}
-            data-testid={`plan-entry-change-${entry.id}`}
-          >
-            Change
-          </button>
-        </>
-      )}
+      <span>{entry.product ? subjectText(entry.product) : ""}</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        aria-label={entry.pieces !== null ? "Amount in pieces" : "Amount in grams"}
+        value={props.edit ?? amountText(entry)}
+        onChange={(e) => props.onEdit(entry.id, e.target.value)}
+        data-testid={`plan-entry-amount-${entry.id}`}
+      />
+      <span>{entry.pieces !== null ? "pieces" : "g"}</span>
+      <button
+        type="button"
+        disabled={props.busy}
+        onClick={() => props.onChange(props.date, entry)}
+        data-testid={`plan-entry-change-${entry.id}`}
+      >
+        Change
+      </button>
       <button
         type="button"
         disabled={props.busy}
@@ -96,7 +109,8 @@ function MealBlock(props: { day: DaySheet; meal: Meal; view: PlanViewProps }) {
   const { day, meal, view } = props;
   const sheet = day.meals.find((m) => m.meal === meal);
   const entries = sheet?.entries ?? [];
-  const values = view.state.forms[formKey(day.date, meal)] ?? EMPTY_FORM;
+  const key = formKey(day.date, meal);
+  const values = view.state.forms[key] ?? EMPTY_FORM;
   return (
     <section data-testid={`plan-meal-${meal}`}>
       <h4>{MEAL_LABELS[meal]}</h4>
@@ -128,13 +142,21 @@ function MealBlock(props: { day: DaySheet; meal: Meal; view: PlanViewProps }) {
           meal={meal}
           values={values}
           products={view.products}
-          dishes={view.dishes}
           onChange={(next) => view.onForm(day.date, meal, next)}
         />
         <button type="submit" disabled={view.busy} data-testid={`plan-entry-save-${meal}`}>
           Add
         </button>
       </form>
+      <DishPick
+        prefix="plan"
+        meal={meal}
+        dishes={view.dishes}
+        value={view.state.dishPicks?.[key] ?? ""}
+        busy={view.busy}
+        onSelect={(dishId) => view.onDishSelect?.(day.date, meal, dishId)}
+        onAdd={() => view.onDishAdd?.(day.date, meal)}
+      />
     </section>
   );
 }

@@ -1,10 +1,10 @@
 // Pure helpers for the plan screen (REQ-013). The server decides what is valid; the client only builds
 // the request from what was typed and words the answer.
 
-import type { EntryResult, Meal, NewEntryInput, PlanError, PlanSubject, RemoveResult } from "./planApi";
+import type { EntryResult, LineRefusal, Meal, NewEntryInput, PlanError, PlanSubject, RemoveResult } from "./planApi";
 
 export interface FormValues {
-  /** "" for none, "p:<id>" for a product, "d:<id>" for a dish. */
+  /** "" for none, "p:<id>" for a product. A dish is never an entry subject (ADR-026/C-001). */
   subject: string;
   grams: string;
   pieces: string;
@@ -41,10 +41,6 @@ function numberOf(text: string): number | undefined {
 
 export function entryInput(meal: Meal, form: FormValues): NewEntryInput {
   const input: NewEntryInput = { meal };
-  if (form.subject.startsWith("d:")) {
-    input.dish_id = form.subject.slice(2);
-    return input;
-  }
   if (form.subject.startsWith("p:")) input.product_id = form.subject.slice(2);
   const grams = numberOf(form.grams);
   const pieces = numberOf(form.pieces);
@@ -56,9 +52,11 @@ export function entryInput(meal: Meal, form: FormValues): NewEntryInput {
 const REASON_TEXT: Record<string, string> = {
   amount_invalid: "The amount must be a whole number of 1 or more. Nothing was saved.",
   amount_missing: "Enter an amount in grams or in pieces. Nothing was saved.",
-  amount_on_dish: "A dish is planned whole, without an amount. Nothing was saved.",
+  amount_on_dish: "This entry was saved as a whole dish, so its amount cannot be changed. Nothing was changed.",
   piece_without_weight: "This product has no piece weight, so it cannot be planned in pieces. Nothing was saved.",
-  subject_missing: "Choose a product or a dish. Nothing was saved.",
+  subject_missing: "Choose a product. Nothing was saved.",
+  dish_not_found: "This dish was not found. Nothing was saved.",
+  dish_not_selectable: "This dish cannot be added. Nothing was saved.",
 };
 
 const CODE_TEXT: Record<string, string> = {
@@ -69,6 +67,13 @@ const CODE_TEXT: Record<string, string> = {
 export function errorText(error: PlanError): string {
   const reason = error.reasons.map((r) => REASON_TEXT[r]).find((t) => t !== undefined);
   return reason ?? CODE_TEXT[error.code] ?? error.message ?? "The plan could not be saved.";
+}
+
+/** The refusal of a dish pick with the reasons of its refused lines added, so they show in data-reasons. */
+export function withLineReasons(error: PlanError, lines: LineRefusal[]): PlanError {
+  const reasons = [...error.reasons];
+  for (const l of lines) if (!reasons.includes(l.reason)) reasons.push(l.reason);
+  return { ...error, reasons };
 }
 
 export function markOf(s: PlanSubject): string {
