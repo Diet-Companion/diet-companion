@@ -1,20 +1,21 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { closedAtIso } from "./day-close.js";
-import { isDishSelectable } from "./dish-store.js";
-import { DayClosedError, MEALS, isMeal, type Meal, type PlanTx, type StoredEntry } from "./plan-store.js";
+import { DayClosedError, MEALS, isMeal, type Meal, type StoredEntry } from "./plan-store.js";
 import {
   CHANGE_KEYS,
+  DishPickRefused,
   EntryMissing,
   EntryRefused,
   NEW_ENTRY_KEYS,
   addEntryWork,
   asObject,
   changeEntryWork,
-  readAmount,
+  pickDishProducts,
+  readDishPick,
   requireOwner,
   sendError,
+  sendPickRefusal,
   toEntryResponse,
-  type Amount,
   type PlanRouteDeps,
 } from "./plan.js";
 import { isCalendarDate } from "./targets.js";
@@ -24,101 +25,13 @@ import { buildSheetParts } from "./totals.js";
 class PlanEmpty extends Error {}
 class LogNotEmpty extends Error {}
 
-/** addLogDishProducts refused the dish or some lines; thrown inside the transaction so nothing is saved. */
-class DishLinesRefused extends Error {
-  constructor(
-    readonly reasons: string[],
-    readonly lines: { index: number; reason: string }[],
-  ) {
-    super("dish lines refused");
-  }
-}
-
-/** One amount override of addLogDishProducts: the dish line position and its raw amount fields. */
-interface LineOverride {
-  position: number;
-  amount: Record<string, unknown>;
-}
-
-const OVERRIDE_KEYS: readonly string[] = ["position", "grams", "pieces"];
-const DISH_PRODUCTS_KEYS: readonly string[] = ["meal", "dish_id", "lines"];
-
-/** The overrides of a request body, or undefined when the shape is wrong (request.invalid). */
-function readOverrides(value: unknown): LineOverride[] | undefined {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) return undefined;
-  const overrides: LineOverride[] = [];
-  for (const raw of value as unknown[]) {
-    const item = asObject(raw);
-    if (!item || raw === null || raw === undefined) return undefined;
-    if (Object.keys(item).some((key) => !OVERRIDE_KEYS.includes(key))) return undefined;
-    const position = item.position;
-    if (typeof position !== "number" || !Number.isInteger(position) || position < 0) return undefined;
-    if (overrides.some((o) => o.position === position)) return undefined;
-    overrides.push({ position, amount: item });
-  }
-  return overrides;
-}
-
-/** The checks and inserts of addLogDishProducts, inside the day-row lock (ADR-018/C-001). */
-async function dishProductsWork(
-  deps: PlanRouteDeps,
-  dishId: string,
-  meal: Meal,
-  overrides: LineOverride[],
-  tx: PlanTx,
-): Promise<StoredEntry[]> {
-  const found = await deps.dishes.get(dishId);
-  if (!found) throw new DishLinesRefused(["dish_not_found"], []);
-  if (!isDishSelectable(found.state)) throw new DishLinesRefused(["dish_not_selectable"], []);
-  const lines = [...found.dish.lines].sort((a, b) => a.position - b.position);
-  const amounts = new Map<number, Amount>();
-  const refused: { index: number; reason: string }[] = [];
-  for (const [index, override] of overrides.entries()) {
-    const line = lines.find((l) => l.position === override.position);
-    if (!line) {
-      refused.push({ index, reason: "line_unknown" });
-      continue;
-    }
-    const amount = readAmount(override.amount);
-    if (typeof amount === "string") {
-      refused.push({ index, reason: "amount_invalid" });
-      continue;
-    }
-    if (amount.pieces !== null) {
-      const product = await deps.products.get(line.product_id);
-      if (!((product?.product.piece_weight ?? 0) > 0)) {
-        refused.push({ index, reason: "piece_without_weight" });
-        continue;
-      }
-    }
-    amounts.set(line.position, amount);
-  }
-  if (refused.length > 0) throw new DishLinesRefused([], refused);
-  const saved: StoredEntry[] = [];
-  for (const line of lines) {
-    const amount = amounts.get(line.position) ?? { grams: line.grams, pieces: line.pieces };
-    saved.push(
-      await tx.add({
-        meal,
-        product_id: line.product_id,
-        dish_id: null,
-        grams: amount.grams,
-        pieces: amount.pieces,
-        from_dish_id: found.dish.id,
-      }),
-    );
-  }
-  return saved;
-}
-
 /** A-035: the log takes any day up to and including today. Dates are YYYY-MM-DD, so strings compare in order. */
 export function isLoggable(date: string, today: string): boolean {
   return date <= today;
 }
 
 /**
- * The log sheet of a day (IF-001@1.6.0 DaySheet of kind log). Used by getDayLog and by closeDay.
+ * The log sheet of a day (IF-001@2.0.0 DaySheet of kind log). Used by getDayLog and by closeDay.
  * has_plan says which meals have a plan (REQ-014/AC-013). The meal totals and the result come from log entries only
  * (REQ-010/AC-007); a closed day uses its stored ranges (REQ-010/AC-014).
  */
@@ -144,7 +57,7 @@ export async function buildLogSheet(deps: PlanRouteDeps, date: string, today: st
   };
 }
 
-/** The routes of the meal log (CMP-002, IF-001@1.6.0). Log rows are kind = 'log' of the plan store (ADR-017/C-001). */
+/** The routes of the meal log (CMP-002, IF-001@2.0.0). Log rows are kind = 'log' of the plan store (ADR-017/C-001). */
 export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): void {
   const clock = deps.clock ?? ((): Date => new Date());
   const unauthorised = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
@@ -163,7 +76,7 @@ export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): vo
     entries: await Promise.all(entries.map((entry) => toEntryResponse(deps, entry))),
   });
 
-  // IF-001@1.6.0 getDayLog: any valid date; has_plan says which meals have a plan (REQ-014/AC-013); closed_at is null while open.
+  // IF-001@2.0.0 getDayLog: any valid date; has_plan says which meals have a plan (REQ-014/AC-013); closed_at is null while open.
   app.get("/days/:date/log", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const date = (request.params as { date: string }).date;
@@ -171,7 +84,7 @@ export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): vo
     return reply.code(200).send(await buildLogSheet(deps, date, todayIn(clock(), deps.timeZone)));
   });
 
-  // IF-001@1.5.0 addLogEntry. Check order: date and body, window, day open, then the entry. No limit against the plan (REQ-014/AC-006).
+  // IF-001@2.0.0 addLogEntry. Check order: date and body, window, day open, then the entry. No limit against the plan (REQ-014/AC-006).
   app.post("/days/:date/log/entries", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const date = (request.params as { date: string }).date;
@@ -192,41 +105,26 @@ export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): vo
     }
   });
 
-  // IF-001@1.5.0 addLogDishProducts (ADR-018): one product entry per dish line in one transaction; the dish never changes (REQ-014/AC-010).
-  // Check order: session, date and body, window, day open, then the dish and the overrides.
+  // IF-001@2.0.0 addLogDishProducts (ADR-025): a DishPick {meal, dish_id} only, no line overrides. It shares its handler with addPlanDishProducts.
+  // Check order: session, date and body, window, day open, then the dish.
   app.post("/days/:date/log/dish-products", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const date = (request.params as { date: string }).date;
     if (!isCalendarDate(date)) return badRequest(request, reply, "The date is not a valid calendar date.");
-    const body = asObject(request.body);
-    const overrides = body ? readOverrides(body.lines) : undefined;
-    if (
-      !body ||
-      !overrides ||
-      Object.keys(body).some((key) => !DISH_PRODUCTS_KEYS.includes(key)) ||
-      !isMeal(body.meal) ||
-      typeof body.dish_id !== "string"
-    ) {
-      return badRequest(request, reply, "The body needs a meal, a dish_id and only known fields.");
-    }
-    const { meal, dish_id: dishId } = body;
+    const pick = readDishPick(asObject(request.body));
+    if (!pick) return badRequest(request, reply, "The body needs a meal, a dish_id and nothing else.");
     if (!isLoggable(date, todayIn(clock(), deps.timeZone))) return outOfRange(request, reply);
     try {
-      const saved = await deps.plans.mutate(date, clock(), (tx) => dishProductsWork(deps, dishId, meal, overrides, tx), "log");
+      const saved = await pickDishProducts(deps, date, clock(), pick.meal, pick.dishId, "log");
       return reply.code(201).send(await responses(saved));
     } catch (error) {
       if (error instanceof DayClosedError) return closed(request, reply);
-      if (error instanceof DishLinesRefused) {
-        return sendError(request, reply, 400, "entry.invalid", "The entry is not valid.", {
-          reasons: error.reasons,
-          lines: error.lines,
-        });
-      }
+      if (error instanceof DishPickRefused) return sendPickRefusal(request, reply, error);
       throw error;
     }
   });
 
-  // IF-001@1.5.0 changeLogEntry: only the amount changes; the plan is never touched (REQ-014/AC-002).
+  // IF-001@2.0.0 changeLogEntry: only the amount changes; the plan is never touched (REQ-014/AC-002); a whole-dish entry is refused (amount_on_dish).
   app.patch("/days/:date/log/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const { date, entryId } = request.params as { date: string; entryId: string };
@@ -247,7 +145,7 @@ export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): vo
     }
   });
 
-  // IF-001@1.5.0 removeLogEntry.
+  // IF-001@2.0.0 removeLogEntry, also for a whole-dish entry saved before 2.0.0.
   app.delete("/days/:date/log/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const { date, entryId } = request.params as { date: string; entryId: string };
@@ -270,7 +168,8 @@ export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): vo
     }
   });
 
-  // IF-001@1.5.0 confirmMealAsPlanned: copies the plan rows of the meal into log rows in one transaction (ADR-017, REQ-014/AC-001).
+  // IF-001@2.0.0 confirmMealAsPlanned: copies the plan rows of the meal into log rows in one transaction (ADR-017, REQ-014/AC-001).
+  // A whole-dish plan row saved before 2.0.0 is copied unchanged (REQ-014/AC-025); from_dish_id is no longer written (ADR-026).
   app.post("/days/:date/log/meals/:meal/confirm", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const { date, meal } = request.params as { date: string; meal: string };
@@ -294,7 +193,7 @@ export function registerLogRoutes(app: FastifyInstance, deps: PlanRouteDeps): vo
                 dish_id: row.dish_id,
                 grams: row.grams,
                 pieces: row.pieces,
-                from_dish_id: row.from_dish_id,
+                from_dish_id: null,
               }),
             );
           }

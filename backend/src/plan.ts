@@ -2,14 +2,23 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { closedAtIso, type DayCloser } from "./day-close.js";
 import { isDishSelectable, type DishStore } from "./dish-store.js";
 import { toDishResponse, type DishResponse } from "./dishes.js";
-import { DayClosedError, MEALS, isMeal, type Meal, type PlanStore, type PlanTx, type StoredEntry } from "./plan-store.js";
+import {
+  DayClosedError,
+  MEALS,
+  isMeal,
+  type EntryKind,
+  type Meal,
+  type PlanStore,
+  type PlanTx,
+  type StoredEntry,
+} from "./plan-store.js";
 import { isSelectable, toProductResponse, type ProductResponse, type ProductStore } from "./products.js";
 import type { TargetStore } from "./target-store.js";
 import { isCalendarDate } from "./targets.js";
 import { todayIn } from "./today.js";
 import { buildSheetParts } from "./totals.js";
 
-/** Dependencies of the day plan and log routes (CMP-002, IF-001@1.6.0). */
+/** Dependencies of the day plan and log routes (CMP-002, IF-001@2.0.0). */
 export interface PlanRouteDeps {
   plans: PlanStore;
   products: ProductStore;
@@ -26,6 +35,7 @@ export interface PlanRouteDeps {
   timeZone: string;
 }
 
+/** IF-001@2.0.0 Entry: no from_dish_id; dish is set only for an entry saved as a whole dish before 2.0.0. */
 export interface EntryResponse {
   id: string;
   meal: string;
@@ -34,14 +44,15 @@ export interface EntryResponse {
   dish: DishResponse | null;
   grams: number | null;
   pieces: number | null;
-  from_dish_id: string | null;
   weight_grams: number;
 }
 
 /** The largest amount the integer columns of day_entries hold (migration 007). */
 const MAX_AMOUNT = 2147483647;
-const NEW_ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces", "dish_id"];
+/** IF-001@2.0.0 NewEntry: a dish_id is not accepted (ADR-026/C-001). */
+const NEW_ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
 const CHANGE_KEYS: readonly string[] = ["grams", "pieces"];
+const DISH_PICK_KEYS: readonly string[] = ["meal", "dish_id"];
 
 /** The next calendar day of a YYYY-MM-DD date. */
 export function nextDay(date: string): string {
@@ -63,6 +74,16 @@ class EntryRefused extends Error {
 }
 
 class EntryMissing extends Error {}
+
+/** A dish pick was refused for the dish or for some lines; thrown inside the transaction so nothing is saved. */
+class DishPickRefused extends Error {
+  constructor(
+    readonly reasons: string[],
+    readonly lines: { index: number; reason: string }[],
+  ) {
+    super("dish pick refused");
+  }
+}
 
 type Amount = { grams: number | null; pieces: number | null };
 
@@ -114,6 +135,7 @@ async function toEntryResponse(deps: PlanRouteDeps, entry: StoredEntry): Promise
     product = toProductResponse(found.product, found.state);
     weight = entry.grams ?? (entry.pieces ?? 0) * (found.product.piece_weight ?? 0);
   } else if (entry.dish_id !== null) {
+    // An entry saved as a whole dish before IF-001@2.0.0 (A-054): read-only.
     const found = await deps.dishes.get(entry.dish_id);
     if (!found) throw new Error("a plan entry names a dish that does not exist");
     dish = await toDishResponse(deps.products, found);
@@ -127,7 +149,6 @@ async function toEntryResponse(deps: PlanRouteDeps, entry: StoredEntry): Promise
     dish,
     grams: entry.grams,
     pieces: entry.pieces,
-    from_dish_id: entry.from_dish_id,
     weight_grams: weight,
   };
 }
@@ -137,25 +158,15 @@ function asObject(body: unknown): Record<string, unknown> | undefined {
   return typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
 }
 
-/** The entry checks and the insert of addPlanEntry and addLogEntry, inside the day-row lock (R-007). */
+/** The entry checks and the insert of addPlanEntry and addLogEntry, inside the day-row lock (R-007). Products only (ADR-026/C-001). */
 async function addEntryWork(
   deps: PlanRouteDeps,
   body: Record<string, unknown>,
   meal: Meal,
   tx: PlanTx,
 ): Promise<StoredEntry> {
+  if (body.product_id === undefined) throw new EntryRefused(["subject_missing"]);
   const reasons: string[] = [];
-  const hasProduct = body.product_id !== undefined;
-  const hasDish = body.dish_id !== undefined;
-  if (hasProduct === hasDish) throw new EntryRefused(["subject_missing"]);
-  if (hasDish) {
-    if (body.grams !== undefined || body.pieces !== undefined) reasons.push("amount_on_dish");
-    const found = typeof body.dish_id === "string" ? await deps.dishes.get(body.dish_id) : undefined;
-    if (!found) reasons.push("dish_not_found");
-    else if (!isDishSelectable(found.state)) reasons.push("dish_not_selectable");
-    if (reasons.length > 0 || !found) throw new EntryRefused(reasons);
-    return tx.add({ meal, product_id: null, dish_id: found.dish.id, grams: null, pieces: null, from_dish_id: null });
-  }
   const amount = readAmount(body);
   if (typeof amount === "string") reasons.push(amount);
   const found = typeof body.product_id === "string" ? await deps.products.get(body.product_id) : undefined;
@@ -186,6 +197,7 @@ async function changeEntryWork(
 ): Promise<StoredEntry> {
   const current = await tx.find(entryId);
   if (!current) throw new EntryMissing();
+  // An entry saved as a whole dish before IF-001@2.0.0 has no amount to change (REQ-013/AC-019, REQ-014/AC-024).
   if (current.product_id === null) throw new EntryRefused(["amount_on_dish"]);
   const amount = readAmount(body);
   if (typeof amount === "string") throw new EntryRefused([amount]);
@@ -196,6 +208,71 @@ async function changeEntryWork(
   const saved = await tx.setAmount(entryId, amount);
   if (!saved) throw new EntryMissing();
   return saved;
+}
+
+/** The body of a dish pick: a meal and a dish id and nothing else; undefined means request.invalid. */
+function readDishPick(body: Record<string, unknown> | undefined): { meal: Meal; dishId: string } | undefined {
+  if (!body || Object.keys(body).some((key) => !DISH_PICK_KEYS.includes(key))) return undefined;
+  if (!isMeal(body.meal) || typeof body.dish_id !== "string") return undefined;
+  return { meal: body.meal, dishId: body.dish_id };
+}
+
+/** A fractional line amount: the nearest whole number, halves up, and never below 1 (A-061). */
+function roundPickAmount(value: number): number {
+  return Math.max(1, Math.round(value));
+}
+
+/**
+ * The shared handler of addPlanDishProducts and addLogDishProducts (ADR-025/C-004): the dish checks and the inserts,
+ * inside the day-row lock. It only reads the dish and the products and never writes to them (ADR-025/C-003).
+ * One product entry per dish line, after the entries the meal has, in line order, with the exact product id of the
+ * line (R-009; no selectable check) and its unit, never converted (A-057, A-060).
+ */
+async function dishPickWork(deps: PlanRouteDeps, dishId: string, meal: Meal, tx: PlanTx): Promise<StoredEntry[]> {
+  const found = await deps.dishes.get(dishId);
+  if (!found) throw new DishPickRefused(["dish_not_found"], []);
+  if (!isDishSelectable(found.state)) throw new DishPickRefused(["dish_not_selectable"], []);
+  const lines = [...found.dish.lines].sort((a, b) => a.position - b.position);
+  const refused: { index: number; reason: string }[] = [];
+  for (const line of lines) {
+    if (line.pieces === null) continue;
+    const product = await deps.products.get(line.product_id);
+    if (!((product?.product.piece_weight ?? 0) > 0)) refused.push({ index: line.position, reason: "piece_without_weight" });
+  }
+  if (refused.length > 0) throw new DishPickRefused([], refused);
+  const saved: StoredEntry[] = [];
+  for (const line of lines) {
+    saved.push(
+      await tx.add({
+        meal,
+        product_id: line.product_id,
+        dish_id: null,
+        grams: line.grams === null ? null : roundPickAmount(line.grams),
+        pieces: line.pieces === null ? null : roundPickAmount(line.pieces),
+        from_dish_id: null,
+      }),
+    );
+  }
+  return saved;
+}
+
+/** Runs the shared pick in one transaction; `kind` is fixed by the operation: plan or log (ADR-025/C-004, ADR-017/C-004). */
+function pickDishProducts(
+  deps: PlanRouteDeps,
+  date: string,
+  at: Date,
+  meal: Meal,
+  dishId: string,
+  kind: EntryKind,
+): Promise<StoredEntry[]> {
+  return deps.plans.mutate(date, at, (tx) => dishPickWork(deps, dishId, meal, tx), kind);
+}
+
+function sendPickRefusal(request: FastifyRequest, reply: FastifyReply, error: DishPickRefused): FastifyReply {
+  return sendError(request, reply, 400, "entry.invalid", "The entry is not valid.", {
+    reasons: error.reasons,
+    lines: error.lines,
+  });
 }
 
 export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): void {
@@ -213,7 +290,7 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
   const notFound = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
     sendError(request, reply, 404, "entry.not_found", "No plan entry has this id on this day.");
 
-  // IF-001@1.6.0 getDayPlan: any valid date; reading a closed day works (ADR-019/C-002); closed_at is null while open.
+  // IF-001@2.0.0 getDayPlan: any valid date; reading a closed day works (ADR-019/C-002); closed_at is null while open.
   // The result and the meal totals come from plan entries only; a closed day uses its stored ranges (REQ-010/AC-014).
   app.get("/days/:date/plan", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
@@ -240,7 +317,7 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
     });
   });
 
-  // IF-001@1.5.0 addPlanEntry. Check order: date and body, day window, day open, then the entry.
+  // IF-001@2.0.0 addPlanEntry. Check order: date and body, day window, day open, then the entry. A body with dish_id is request.invalid.
   app.post("/days/:date/plan/entries", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const date = (request.params as { date: string }).date;
@@ -262,7 +339,25 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
     }
   });
 
-  // IF-001@1.5.0 changePlanEntry: only the amount changes (A-038).
+  // IF-001@2.0.0 addPlanDishProducts (ADR-025): one product entry per dish line, all or none. Check order: date and body, window, day open, dish.
+  app.post("/days/:date/plan/dish-products", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const date = (request.params as { date: string }).date;
+    if (!isCalendarDate(date)) return badRequest(request, reply, "The date is not a valid calendar date.");
+    const pick = readDishPick(asObject(request.body));
+    if (!pick) return badRequest(request, reply, "The body needs a meal, a dish_id and nothing else.");
+    if (!isPlannable(date, todayIn(clock(), deps.timeZone))) return outOfRange(request, reply);
+    try {
+      const saved = await pickDishProducts(deps, date, clock(), pick.meal, pick.dishId, "plan");
+      return reply.code(201).send({ entries: await Promise.all(saved.map((entry) => toEntryResponse(deps, entry))) });
+    } catch (error) {
+      if (error instanceof DayClosedError) return closed(request, reply);
+      if (error instanceof DishPickRefused) return sendPickRefusal(request, reply, error);
+      throw error;
+    }
+  });
+
+  // IF-001@2.0.0 changePlanEntry: only the amount changes (A-038); a whole-dish entry saved before 2.0.0 is refused (amount_on_dish).
   app.patch("/days/:date/plan/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const { date, entryId } = request.params as { date: string; entryId: string };
@@ -284,7 +379,7 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
     }
   });
 
-  // IF-001@1.5.0 removePlanEntry: deletes the row (A-039); the others keep their order.
+  // IF-001@2.0.0 removePlanEntry: deletes the row (A-039), also a whole-dish entry saved before 2.0.0; the others keep their order.
   app.delete("/days/:date/plan/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const { date, entryId } = request.params as { date: string; entryId: string };
@@ -307,15 +402,19 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
 // Shared with the log routes (log.ts), which use the same entry checks and error forms.
 export {
   CHANGE_KEYS,
+  DishPickRefused,
   EntryMissing,
   EntryRefused,
   NEW_ENTRY_KEYS,
   addEntryWork,
   asObject,
   changeEntryWork,
+  pickDishProducts,
   readAmount,
+  readDishPick,
   requireOwner,
   sendError,
+  sendPickRefusal,
   toEntryResponse,
 };
 export type { Amount };
