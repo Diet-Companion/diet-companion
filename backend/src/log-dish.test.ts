@@ -262,3 +262,61 @@ describe.each(["plan", "log"] as const)("dish pick into the %s", (kind) => {
     expect(res.json().code).toBe("auth.required");
   });
 });
+
+describe.each(["plan", "log"] as const)("a portion change after a pick into the %s", (kind) => {
+  // cites: REQ-006/AC-021, IF-001@2.0.0#changePlanEntry, IF-001@2.0.0#changeLogEntry
+  it("changes only the egg white entry to 150 g, keeps the 2 eggs and leaves the catalog dish as it is", async () => {
+    const ctx = setup();
+    const { white, egg, dish } = await omelette(ctx);
+    const picked = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id });
+    expect(picked.statusCode).toBe(201);
+    const first = (picked.json().entries as { id: string }[])[0];
+    const res = await ctx.app.inject({
+      method: "PATCH",
+      url: `/days/${TODAY}/${kind}/entries/${first?.id}`,
+      payload: { grams: 150 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.product_id, x.grams, x.pieces])).toEqual([
+      [white.id, 150, null],
+      [egg.id, null, 2],
+    ]);
+    const kept = await ctx.dishes.get(dish.dish.id);
+    expect(kept?.dish.name).toBe("omelette");
+    expect(kept?.dish.lines.map((l) => [l.product_id, l.grams, l.pieces])).toEqual([
+      [white.id, 100, null],
+      [egg.id, null, 2],
+    ]);
+    expect((await ctx.dishes.listByState("selectable")).length).toBe(1);
+  });
+});
+
+describe("the day window of the pick operations", () => {
+  // cites: IF-001@2.0.0#addLogDishProducts, ADR-017/C-004, A-035
+  it("addLogDishProducts takes an earlier day and today, and refuses a day after today with log.day_out_of_range", async () => {
+    const ctx = setup();
+    const { dish } = await omelette(ctx);
+    const body = { meal: "lunch", dish_id: dish.dish.id };
+    for (const date of ["2026-01-10", TODAY]) {
+      expect((await pick(ctx, "log", date, body)).statusCode).toBe(201);
+      expect(await rows(ctx, "log", date)).toHaveLength(2);
+    }
+    const late = await pick(ctx, "log", "2026-01-16", body);
+    expect(late.statusCode).toBe(422);
+    expect(late.json().code).toBe("log.day_out_of_range");
+    expect(await rows(ctx, "log", "2026-01-16")).toHaveLength(0);
+  });
+
+  // cites: IF-001@2.0.0#addPlanDishProducts, ADR-017/C-004, R-013
+  it("addPlanDishProducts refuses D+2 and earlier days with plan.day_out_of_range and saves nothing", async () => {
+    const ctx = setup();
+    const { dish } = await omelette(ctx);
+    const body = { meal: "lunch", dish_id: dish.dish.id };
+    for (const date of ["2026-01-17", "2026-01-14", "2026-01-10"]) {
+      const res = await pick(ctx, "plan", date, body);
+      expect(res.statusCode).toBe(422);
+      expect(res.json().code).toBe("plan.day_out_of_range");
+      expect(await rows(ctx, "plan", date)).toHaveLength(0);
+    }
+  });
+});
