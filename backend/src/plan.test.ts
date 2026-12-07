@@ -38,13 +38,21 @@ const count = async (ctx: Ctx, date: string): Promise<number> => (await ctx.plan
 const RICE = { calories: 130 };
 const lunchRice = (id: string, grams: number) => ({ meal: "lunch", product_id: id, grams });
 
+/** A whole-dish plan row as saved before IF-001@2.0.0 (A-054). The API no longer writes one, so the test seeds the store. */
+async function seedWholeDish(ctx: Ctx, date: string, meal: "breakfast" | "dinner", productId: string) {
+  const dish = await ctx.dishes.add({ name: "omelette", lines: [{ product_id: productId, grams: 50, pieces: null }] }, WINTER_NOON);
+  const saved = await ctx.plans.mutate(date, WINTER_NOON, (tx) =>
+    tx.add({ meal, product_id: null, dish_id: dish.dish.id, grams: null, pieces: null, from_dish_id: null }),
+  );
+  return { dish, saved };
+}
+
 describe("day plan entries", () => {
-  // cites: REQ-013/AC-001, R-007, IF-001@1.5.0#addPlanEntry
-  it("holds a whole dish at breakfast and 100 g rice at lunch", async () => {
+  // cites: REQ-013/AC-005, REQ-013/AC-017, R-007, IF-001@2.0.0#getDayPlan
+  it("reads a whole dish saved before 2.0.0 at breakfast next to 100 g rice at lunch", async () => {
     const ctx = setup();
     const rice = await ctx.products.add(item("Rice", RICE));
-    const dish = await ctx.dishes.add({ name: "omelette", lines: [{ product_id: rice.id, grams: 50, pieces: null }] }, WINTER_NOON);
-    expect((await add(ctx, "2026-01-16", { meal: "breakfast", dish_id: dish.dish.id })).statusCode).toBe(201);
+    const { dish } = await seedWholeDish(ctx, "2026-01-16", "breakfast", rice.id);
     expect((await add(ctx, "2026-01-16", lunchRice(rice.id, 100))).statusCode).toBe(201);
     const body = (await plan(ctx, "2026-01-16")).json();
     const byMeal = (m: string) => body.meals.find((x: { meal: string }) => x.meal === m);
@@ -158,13 +166,23 @@ describe("day plan entries", () => {
     expect(res.json()).toMatchObject({ grams: null, pieces: 2, weight_grams: 100 });
   });
 
-  // cites: IF-001@1.5.0#addPlanEntry, ADR-014/C-001
-  it("refuses a product that is not selectable, a dish with an amount, and a missing subject", async () => {
+  // cites: IF-001@2.0.0#addPlanEntry, ADR-026/C-001
+  it("refuses a body with dish_id as request.invalid and saves nothing", async () => {
     const ctx = setup();
     const rice = await ctx.products.add(item("Rice"));
     const dish = await ctx.dishes.add({ name: "x", lines: [{ product_id: rice.id, grams: 10, pieces: null }] }, WINTER_NOON);
-    const b = await add(ctx, "2026-01-15", { meal: "lunch", dish_id: dish.dish.id, grams: 5 });
-    expect(b.json().reasons).toContain("amount_on_dish");
+    for (const payload of [{ meal: "lunch", dish_id: dish.dish.id }, { meal: "lunch", product_id: rice.id, grams: 5, dish_id: dish.dish.id }]) {
+      const res = await add(ctx, "2026-01-15", payload);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe("request.invalid");
+    }
+    expect(await count(ctx, "2026-01-15")).toBe(0);
+  });
+
+  // cites: IF-001@2.0.0#addPlanEntry, ADR-014/C-001
+  it("refuses a product that is not selectable and a missing subject", async () => {
+    const ctx = setup();
+    const rice = await ctx.products.add(item("Rice"));
     const c = await add(ctx, "2026-01-15", { meal: "lunch", grams: 5 });
     expect(c.json().reasons).toEqual(["subject_missing"]);
     ctx.products.seedState(rice.id, { replaced_by: null, deleted_at: WINTER_NOON });
@@ -211,12 +229,35 @@ describe("change and remove", () => {
   });
 
   // cites: IF-001@1.5.0#changePlanEntry
-  it("answers entry.not_found for an unknown id and amount_on_dish for a dish entry", async () => {
-    const { ctx, rice } = await withEntry();
+  it("answers entry.not_found for an unknown id", async () => {
+    const { ctx } = await withEntry();
     expect((await patch(ctx, "2026-01-16", "nope", { grams: 5 })).json().code).toBe("entry.not_found");
-    const dish = await ctx.dishes.add({ name: "x", lines: [{ product_id: rice.id, grams: 10, pieces: null }] }, WINTER_NOON);
-    const entry = (await add(ctx, "2026-01-16", { meal: "dinner", dish_id: dish.dish.id })).json();
-    expect((await patch(ctx, "2026-01-16", entry.id, { grams: 5 })).json().reasons).toEqual(["amount_on_dish"]);
+  });
+
+  // cites: REQ-013/AC-019, REQ-006/AC-027, IF-001@2.0.0#changePlanEntry
+  it("refuses a portion change of a whole-dish entry saved before 2.0.0 with amount_on_dish and keeps it", async () => {
+    const { ctx, rice } = await withEntry();
+    const { saved } = await seedWholeDish(ctx, "2026-01-16", "dinner", rice.id);
+    for (const payload of [{ grams: 5 }, { pieces: 2 }]) {
+      const res = await patch(ctx, "2026-01-16", saved.id, payload);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: "entry.invalid", reasons: ["amount_on_dish"] });
+    }
+    expect((await ctx.plans.read("2026-01-16")).entries.find((e) => e.id === saved.id)).toMatchObject({
+      grams: null,
+      pieces: null,
+      product_id: null,
+    });
+  });
+
+  // cites: REQ-013/AC-018, IF-001@2.0.0#removePlanEntry
+  it("removes a whole-dish entry saved before 2.0.0 and leaves the others", async () => {
+    const { ctx, rice, first } = await withEntry();
+    const { saved } = await seedWholeDish(ctx, "2026-01-16", "dinner", rice.id);
+    const res = await ctx.app.inject({ method: "DELETE", url: `/days/2026-01-16/plan/entries/${saved.id}` });
+    expect(res.statusCode).toBe(204);
+    expect((await ctx.plans.read("2026-01-16")).entries.map((e) => e.id)).toContain(first.id);
+    expect((await ctx.plans.read("2026-01-16")).entries.some((e) => e.id === saved.id)).toBe(false);
   });
 
   // cites: IF-001@1.5.0#removePlanEntry, A-039
