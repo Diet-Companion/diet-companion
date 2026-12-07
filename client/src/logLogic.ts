@@ -18,10 +18,9 @@ export function canShowLater(date: string, today: string): boolean {
 const LOG_REASON_TEXT: Record<string, string> = {
   amount_invalid: "The amount must be a whole number of 1 or more. Nothing was saved.",
   amount_missing: "Enter an amount in grams or in pieces. Nothing was saved.",
-  amount_on_dish: "A dish is logged whole, without an amount. Nothing was saved.",
+  amount_on_dish: "This entry was saved as a whole dish, so its amount cannot be changed. Nothing was changed.",
   piece_without_weight: "This product has no piece weight, so it cannot be logged in pieces. Nothing was saved.",
-  subject_missing: "Choose a product or a dish. Nothing was saved.",
-  line_unknown: "A line of the dish was not found. Nothing was saved.",
+  subject_missing: "Choose a product. Nothing was saved.",
   dish_not_found: "This dish was not found. Nothing was saved.",
   dish_not_selectable: "This dish cannot be logged. Nothing was saved.",
 };

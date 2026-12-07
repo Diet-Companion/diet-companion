@@ -10,12 +10,6 @@ describe("plan logic", () => {
     expect(nextDate("not a date")).toBeNull();
   });
 
-  // cites: REQ-013/AC-001
-  it("builds a whole dish entry without an amount, even when amounts were typed", () => {
-    const input = entryInput("breakfast", { subject: "d:d1", grams: "100", pieces: "" });
-    expect(input).toEqual({ meal: "breakfast", dish_id: "d1" });
-  });
-
   // cites: REQ-013/AC-005
   it("builds a product entry with 150 g", () => {
     expect(entryInput("lunch", { subject: "p:p1", grams: "150", pieces: "" })).toEqual({

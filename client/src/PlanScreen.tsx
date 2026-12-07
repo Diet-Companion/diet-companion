@@ -4,7 +4,9 @@ import { PlanView } from "./PlanView";
 import {
   changeAmount,
   openPlan,
+  pickDish,
   removeEntry,
+  setDishPick,
   setEdit,
   setForm,
   submitEntry,
@@ -81,6 +83,10 @@ export function PlanScreen(props: PlanScreenProps) {
         onEdit={(id, text) => setPhase((p) => (p.name === "ready" ? { ...p, state: setEdit(p.state, id, text) } : p))}
         onChange={(date, entry) => void run((s) => changeAmount(deps, s, date, entry))}
         onRemove={(date, entry) => void run((s) => removeEntry(deps, s, date, entry))}
+        onDishSelect={(date, meal, dishId) =>
+          setPhase((p) => (p.name === "ready" ? { ...p, state: setDishPick(p.state, date, meal, dishId) } : p))
+        }
+        onDishAdd={(date, meal) => void run((s) => pickDish(deps, s, date, meal))}
         onBack={props.onBack}
       />
     );

@@ -3,20 +3,18 @@ import { confirmClose } from "./closeLogic";
 import { LogView } from "./LogView";
 import {
   changeAmount,
-  chooseSplitDish,
   confirmMeal,
   earlierDay,
   laterDay,
   moreDays,
   openLog,
-  openSplit,
   pickDay,
+  pickDish,
   removeEntry,
+  setDishPick,
   setEdit,
   setForm,
-  setSplitLine,
   submitEntry,
-  submitSplit,
   toggleDayList,
   type LogDeps,
   type LogNext,
@@ -101,20 +99,10 @@ export function LogScreen(props: LogScreenProps) {
           void run((s) => pickDay(deps, s, date));
         }}
         onBack={props.onBack}
-        onSplitOpen={(meal) =>
-          setPhase((p) => (p.name === "ready" ? { ...p, state: openSplit(p.state, meal) } : p))
+        onDishSelect={(meal, dishId) =>
+          setPhase((p) => (p.name === "ready" ? { ...p, state: setDishPick(p.state, meal, dishId) } : p))
         }
-        onSplitDish={(meal, dishId) =>
-          setPhase((p) =>
-            p.name === "ready"
-              ? { ...p, state: chooseSplitDish(p.state, meal, p.catalogs.dishes.find((d) => d.id === dishId)) }
-              : p,
-          )
-        }
-        onSplitLine={(meal, position, values) =>
-          setPhase((p) => (p.name === "ready" ? { ...p, state: setSplitLine(p.state, meal, position, values) } : p))
-        }
-        onSplitSave={(meal) => void run((s) => submitSplit(deps, s, meal))}
+        onDishAdd={(meal) => void run((s) => pickDish(deps, s, meal))}
       />
     );
   }

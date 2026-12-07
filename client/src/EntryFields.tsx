@@ -1,5 +1,4 @@
 import type { Product } from "./api";
-import type { Dish } from "./dishApi";
 import type { Meal } from "./planApi";
 import type { FormValues } from "./planLogic";
 
@@ -9,36 +8,26 @@ export interface EntryFieldsProps {
   meal: Meal;
   values: FormValues;
   products: Product[];
-  dishes: Dish[];
   onChange: (values: FormValues) => void;
 }
 
-// The product or dish picker plus the grams and pieces inputs, shared by the plan and log views.
+// The product picker (products only, ADR-026/C-001) plus the grams and pieces inputs, shared by the plan and log views.
 export function EntryFields(props: EntryFieldsProps) {
   const { prefix, meal, values } = props;
   return (
     <>
       <select
-        aria-label="Product or dish"
+        aria-label="Product"
         value={values.subject}
         onChange={(e) => props.onChange({ ...values, subject: e.target.value })}
         data-testid={`${prefix}-select-${meal}`}
       >
-        <option value="">Choose a product or dish</option>
-        <optgroup label="Products">
-          {props.products.map((p) => (
-            <option key={p.id} value={`p:${p.id}`}>
-              {p.name}
-            </option>
-          ))}
-        </optgroup>
-        <optgroup label="Dishes">
-          {props.dishes.map((d) => (
-            <option key={d.id} value={`d:${d.id}`}>
-              {d.name}
-            </option>
-          ))}
-        </optgroup>
+        <option value="">Choose a product</option>
+        {props.products.map((p) => (
+          <option key={p.id} value={`p:${p.id}`}>
+            {p.name}
+          </option>
+        ))}
       </select>
       <input
         type="text"
