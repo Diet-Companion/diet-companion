@@ -1,5 +1,6 @@
 // API tests for catalog criteria seen through the day plan and the meal log (S-QA-004):
-// REQ-005/AC-002, REQ-005/AC-006, REQ-006/AC-004, REQ-006/AC-005, REQ-006/AC-006 with IF-001@1.7.0.
+// REQ-005/AC-002 and REQ-005/AC-006 with IF-001@1.7.0. The REQ-006/AC-004 to AC-006 cases were removed when
+// those ACs were retired (#224, #226).
 // Each test creates its own data through the API. The clock seam makes day D past.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -113,83 +114,5 @@ describe("catalog criteria through the day plan and the meal log", () => {
     expect(lineFor(after, eggWhite.id)).toMatchObject({ grams: 100, pieces: null, weight_grams: 100 });
     expect(lineFor(after, egg.id)).toMatchObject({ grams: null, pieces: 2, weight_grams: 100 });
     expect(after.total_weight_grams).toBe(200);
-  });
-
-  // cites: REQ-006/AC-004, IF-001@1.7.0#addPlanEntry, IF-001@1.7.0#getDayPlan
-  it("holds a planned dish with both products in the saved amounts", async () => {
-    current = AT_D;
-    const { dish, eggWhite, egg } = await createOmelette();
-    const added = await api.request("POST", `/days/${DAY_D}/plan/entries`, { meal: "breakfast", dish_id: dish.id });
-    expect(added.statusCode).toBe(201);
-    const res = await api.request("GET", `/days/${DAY_D}/plan`);
-    expect(res.statusCode).toBe(200);
-    const entry = entriesOf(res.json(), "breakfast").find((e) => e.id === added.json().id);
-    expect(entry).toBeDefined();
-    expect(entry.dish.id).toBe(dish.id);
-    expect(entry.product).toBe(null);
-    expect(entry.dish.lines).toHaveLength(2);
-    expect(lineFor(entry.dish, eggWhite.id)).toMatchObject({ grams: 100, pieces: null });
-    expect(lineFor(entry.dish, egg.id)).toMatchObject({ grams: null, pieces: 2 });
-  });
-
-  // cites: REQ-006/AC-005, IF-001@1.7.0#addLogEntry, IF-001@1.7.0#getDayLog
-  it("holds a logged dish as a whole portion with every product in the saved amounts", async () => {
-    current = AT_D;
-    const { dish, eggWhite, egg } = await createOmelette();
-    const added = await api.request("POST", `/days/${DAY_D}/log/entries`, { meal: "breakfast", dish_id: dish.id });
-    expect(added.statusCode).toBe(201);
-    const res = await api.request("GET", `/days/${DAY_D}/log`);
-    expect(res.statusCode).toBe(200);
-    const entry = entriesOf(res.json(), "breakfast").find((e) => e.id === added.json().id);
-    expect(entry).toBeDefined();
-    expect(entry.dish.id).toBe(dish.id);
-    expect(entry.product).toBe(null);
-    expect(entry.grams).toBe(null);
-    expect(entry.pieces).toBe(null);
-    expect(entry.dish.lines).toHaveLength(2);
-    expect(lineFor(entry.dish, eggWhite.id)).toMatchObject({ grams: 100, pieces: null });
-    expect(lineFor(entry.dish, egg.id)).toMatchObject({ grams: null, pieces: 2 });
-  });
-
-  // cites: REQ-006/AC-006, ADR-018/C-002, IF-001@1.7.0#addLogDishProducts, IF-001@1.7.0#getDayLog
-  it("logs a dish by products with an override: both products at that time's amounts", async () => {
-    current = AT_D;
-    const { dish, eggWhite, egg } = await createOmelette();
-    const res = await api.request("POST", `/days/${DAY_D}/log/dish-products`, {
-      meal: "lunch",
-      dish_id: dish.id,
-      lines: [{ position: 0, grams: 150 }],
-    });
-    expect(res.statusCode).toBe(201);
-    const savedIds = (res.json().entries as any[]).map((e) => e.id);
-    expect(savedIds).toHaveLength(2);
-    const log = await api.request("GET", `/days/${DAY_D}/log`);
-    expect(log.statusCode).toBe(200);
-    const mine = entriesOf(log.json(), "lunch").filter((e) => savedIds.includes(e.id));
-    expect(mine).toHaveLength(2);
-    const white = mine.find((e) => e.product.id === eggWhite.id);
-    const eggs = mine.find((e) => e.product.id === egg.id);
-    expect(white).toMatchObject({ grams: 150, pieces: null, from_dish_id: dish.id, dish: null });
-    expect(eggs).toMatchObject({ grams: null, pieces: 2, from_dish_id: dish.id, dish: null });
-  });
-
-  // cites: REQ-006/AC-006, ADR-018/C-003, IF-001@1.7.0#addLogDishProducts, IF-001@1.7.0#getDish
-  it("leaves the catalog dish at its saved amounts after it is logged by products with an override", async () => {
-    current = AT_D;
-    const { dish, eggWhite, egg } = await createOmelette();
-    const res = await api.request("POST", `/days/${DAY_D}/log/dish-products`, {
-      meal: "dinner",
-      dish_id: dish.id,
-      lines: [{ position: 0, grams: 150 }],
-    });
-    expect(res.statusCode).toBe(201);
-    const read = await api.request("GET", `/dishes/${dish.id}`);
-    expect(read.statusCode).toBe(200);
-    const after = read.json();
-    expect(after.id).toBe(dish.id);
-    expect(after.replaced_by).toBe(null);
-    expect(after.lines).toHaveLength(2);
-    expect(lineFor(after, eggWhite.id)).toMatchObject({ grams: 100, pieces: null });
-    expect(lineFor(after, egg.id)).toMatchObject({ grams: null, pieces: 2 });
   });
 });
