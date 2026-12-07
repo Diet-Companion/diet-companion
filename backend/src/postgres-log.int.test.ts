@@ -117,8 +117,14 @@ async function threeLineDish() {
 }
 
 const confirm = (day: string) => app.inject({ method: "POST", url: `/days/${day}/log/meals/lunch/confirm` });
-const split = (day: string, dishId: string) =>
-  app.inject({ method: "POST", url: `/days/${day}/log/dish-products`, payload: { meal: "dinner", dish_id: dishId } });
+const pick = (kind: EntryKind, day: string, dishId: string) =>
+  app.inject({ method: "POST", url: `/days/${day}/${kind}/dish-products`, payload: { meal: "dinner", dish_id: dishId } });
+
+// The clock is 2026-03-10, so a plan pick takes that day or the next, and a log pick any day up to today.
+const PICK_DAY: Record<EntryKind, { fail: string; ok: string }> = {
+  plan: { fail: "2026-03-11", ok: "2026-03-10" },
+  log: { fail: "2026-03-02", ok: "2026-03-04" },
+};
 
 describe("the log on PostgreSQL: all or none", () => {
   // cites: REQ-014/AC-001, ADR-017/C-004
@@ -136,23 +142,23 @@ describe("the log on PostgreSQL: all or none", () => {
     expect((await plan.read(day)).entries).toHaveLength(3);
   });
 
-  // cites: REQ-014/AC-010, ADR-018, ADR-017/C-004
-  it("addLogDishProducts saves no log row and no day row when the write of the last line fails", async () => {
-    const day = "2026-03-02";
+  // cites: REQ-013/AC-009, REQ-014/AC-014, ADR-025/C-004, ADR-017/C-004
+  it.each(["plan", "log"] as const)("a %s pick saves no row and no day row when the write of the last line fails", async (kind) => {
+    const day = PICK_DAY[kind].fail;
     const { dishId } = await threeLineDish();
     failing.failOn = 3;
     try {
-      const res = await split(day, dishId);
+      const res = await pick(kind, day, dishId);
       expect(res.statusCode).toBe(500);
     } finally {
       failing.failOn = 0;
     }
-    expect((await plan.read(day, "log")).entries).toEqual([]);
+    expect((await plan.read(day, kind)).entries).toEqual([]);
     const days = await pool.query("SELECT 1 FROM days WHERE day = $1::date", [day]);
     expect(days.rowCount).toBe(0);
   });
 
-  // cites: REQ-014/AC-001, REQ-014/AC-010
+  // cites: REQ-014/AC-001, REQ-013/AC-009, REQ-014/AC-014
   it("without the forced failure each writes all its rows in order", async () => {
     const confirmDay = "2026-03-03";
     const planned = await planThreeRows(confirmDay);
@@ -163,13 +169,15 @@ describe("the log on PostgreSQL: all or none", () => {
       planned.map((p, i) => [p.id, i, 100 + i]),
     );
 
-    const splitDay = "2026-03-04";
-    const { ids, dishId } = await threeLineDish();
-    const split3 = await split(splitDay, dishId);
-    expect(split3.statusCode).toBe(201);
-    const splitRows = (await plan.read(splitDay, "log")).entries;
-    expect(splitRows.map((e) => [e.product_id, e.position, e.grams, e.from_dish_id])).toEqual(
-      ids.map((p, i) => [p.id, i, 50 + i, dishId]),
-    );
+    for (const kind of ["plan", "log"] as const) {
+      const day = PICK_DAY[kind].ok;
+      const { ids, dishId } = await threeLineDish();
+      const picked = await pick(kind, day, dishId);
+      expect(picked.statusCode).toBe(201);
+      const pickedRows = (await plan.read(day, kind)).entries;
+      expect(pickedRows.map((e) => [e.product_id, e.position, e.grams, e.dish_id, e.from_dish_id])).toEqual(
+        ids.map((p, i) => [p.id, i, 50 + i, null, null]),
+      );
+    }
   });
 });

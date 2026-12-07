@@ -9,6 +9,8 @@ const ZONE = "Europe/Rome";
 const NOON = new Date("2026-01-15T11:00:00.000Z");
 const TODAY = "2026-01-15";
 
+type Kind = "plan" | "log";
+
 function setup(owner = true) {
   let p = 0;
   let d = 0;
@@ -37,11 +39,13 @@ const item = (name: string, extra: Partial<NewProduct> = {}): NewProduct => ({
   source: "manual",
   ...extra,
 });
-const split = (ctx: Ctx, date: string, payload: unknown) =>
-  ctx.app.inject({ method: "POST", url: `/days/${date}/log/dish-products`, payload: payload as Record<string, unknown> });
-const logRows = async (ctx: Ctx, date: string) => (await ctx.plans.read(date, "log")).entries;
+const pick = (ctx: Ctx, kind: Kind, date: string, payload: unknown) =>
+  ctx.app.inject({ method: "POST", url: `/days/${date}/${kind}/dish-products`, payload: payload as Record<string, unknown> });
+const addEntry = (ctx: Ctx, kind: Kind, date: string, payload: Record<string, unknown>) =>
+  ctx.app.inject({ method: "POST", url: `/days/${date}/${kind}/entries`, payload });
+const rows = async (ctx: Ctx, kind: Kind, date: string) => (await ctx.plans.read(date, kind)).entries;
 
-/** The omelette of REQ-014/AC-010: 100 g egg white and 2 eggs of 50 g. */
+/** The omelette of REQ-006/AC-019: 100 g egg white and 2 eggs of 50 g. */
 async function omelette(ctx: Ctx) {
   const white = await ctx.products.add(item("Egg white"));
   const egg = await ctx.products.add(item("Egg", { piece_weight: 50 }));
@@ -58,189 +62,202 @@ async function omelette(ctx: Ctx) {
   return { white, egg, dish };
 }
 
-describe("addLogDishProducts", () => {
-  // cites: REQ-014/AC-010, REQ-006/AC-007, IF-001@1.5.0#addLogDishProducts
-  it("logs the omelette as 150 g egg white and 2 eggs and leaves the catalog dish at 100 g egg white", async () => {
+/** Where each operation ends its window: the first refused day and the error code (IF-001@2.0.0). */
+const OUT_OF_RANGE: Record<Kind, [string, string]> = {
+  plan: ["2026-01-17", "plan.day_out_of_range"],
+  log: ["2026-01-16", "log.day_out_of_range"],
+};
+
+describe.each(["plan", "log"] as const)("dish pick into the %s", (kind) => {
+  // cites: REQ-006/AC-019, REQ-006/AC-020, REQ-013/AC-009, REQ-013/AC-016, REQ-014/AC-014, REQ-014/AC-021, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
+  it("adds the omelette to an empty meal as 100 g egg white and 2 eggs, with no dish origin", async () => {
     const ctx = setup();
     const { white, egg, dish } = await omelette(ctx);
-    const res = await split(ctx, TODAY, { meal: "dinner", dish_id: dish.dish.id, lines: [{ position: 0, grams: 150 }] });
+    const res = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id });
     expect(res.statusCode).toBe(201);
-    expect(res.json().entries.map((x: { product: { id: string }; grams: number | null; pieces: number | null }) => [x.product.id, x.grams, x.pieces])).toEqual([
-      [white.id, 150, null],
+    const entries = res.json().entries as { product: { id: string }; dish: unknown; grams: number | null; pieces: number | null }[];
+    expect(entries.map((x) => [x.product.id, x.grams, x.pieces])).toEqual([
+      [white.id, 100, null],
       [egg.id, null, 2],
     ]);
-    expect((await logRows(ctx, TODAY)).map((x) => [x.meal, x.product_id, x.grams, x.pieces])).toEqual([
-      ["dinner", white.id, 150, null],
-      ["dinner", egg.id, null, 2],
+    expect(entries.every((x) => x.dish === null && !("from_dish_id" in x))).toBe(true);
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.meal, x.position, x.product_id, x.dish_id, x.grams, x.pieces])).toEqual([
+      ["dinner", 0, white.id, null, 100, null],
+      ["dinner", 1, egg.id, null, null, 2],
     ]);
-    const stored = await ctx.dishes.get(dish.dish.id);
-    expect(stored?.dish.lines.map((l) => [l.product_id, l.grams, l.pieces])).toEqual([
+  });
+
+  // cites: REQ-006/AC-019, REQ-006/AC-020, REQ-013/AC-015, REQ-014/AC-020
+  it("adds the lines after the entries the meal already has and leaves them as they are", async () => {
+    const ctx = setup();
+    const { white, egg, dish } = await omelette(ctx);
+    const toast = await ctx.products.add(item("Toast"));
+    expect((await addEntry(ctx, kind, TODAY, { meal: "dinner", product_id: toast.id, grams: 40 })).statusCode).toBe(201);
+    expect((await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id })).statusCode).toBe(201);
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.position, x.product_id, x.grams, x.pieces])).toEqual([
+      [0, toast.id, 40, null],
+      [1, white.id, 100, null],
+      [2, egg.id, null, 2],
+    ]);
+  });
+
+  // cites: REQ-013/AC-016, REQ-014/AC-021, REQ-006/AC-019, A-057
+  it("keeps the unit of each line: grams stay grams and pieces stay pieces", async () => {
+    const ctx = setup();
+    const { dish } = await omelette(ctx);
+    await pick(ctx, kind, TODAY, { meal: "breakfast", dish_id: dish.dish.id });
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.grams === null, x.pieces === null])).toEqual([
+      [false, true],
+      [true, false],
+    ]);
+  });
+
+  // cites: REQ-013/AC-013, REQ-014/AC-018, R-009, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
+  it("carries a line on a replaced product and one on a soft-deleted product with their exact ids", async () => {
+    const ctx = setup();
+    const { white, egg, dish } = await omelette(ctx);
+    const newer = await ctx.products.add(item("Egg v2", { piece_weight: 50 }));
+    ctx.products.seedState(egg.id, { replaced_by: newer.id, deleted_at: null });
+    ctx.products.seedState(white.id, { replaced_by: null, deleted_at: NOON });
+    const res = await pick(ctx, kind, TODAY, { meal: "lunch", dish_id: dish.dish.id });
+    expect(res.statusCode).toBe(201);
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.product_id, x.grams, x.pieces])).toEqual([
       [white.id, 100, null],
       [egg.id, null, 2],
     ]);
   });
 
-  // cites: REQ-014/AC-005, IF-001@1.5.0#addLogDishProducts
-  it("saves one product entry per dish line with the amount of the line when nothing is overridden", async () => {
-    const ctx = setup();
-    const pasta = await ctx.products.add(item("Pasta"));
-    const sauce = await ctx.products.add(item("Sauce"));
-    const dish = await ctx.dishes.add(
-      {
-        name: "pasta with sauce",
-        lines: [
-          { product_id: pasta.id, grams: 80, pieces: null },
-          { product_id: sauce.id, grams: 60, pieces: null },
-        ],
-      },
-      NOON,
-    );
-    const res = await split(ctx, TODAY, { meal: "dinner", dish_id: dish.dish.id });
-    expect(res.statusCode).toBe(201);
-    expect((await logRows(ctx, TODAY)).map((x) => [x.product_id, x.grams])).toEqual([
-      [pasta.id, 80],
-      [sauce.id, 60],
-    ]);
-  });
-
-  // cites: IF-001@1.5.0#addLogDishProducts, ADR-018/C-001
-  it("sets from_dish_id to the dish and writes in the order of the dish lines, whatever the order of the overrides", async () => {
+  // cites: REQ-013/AC-016, REQ-014/AC-021, A-061, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
+  it("rounds fractional lines halves up and saves anything below 1 as 1", async () => {
     const ctx = setup();
     const a = await ctx.products.add(item("Rice"));
-    const b = await ctx.products.add(item("Chicken"));
-    const c = await ctx.products.add(item("Soup"));
+    const b = await ctx.products.add(item("Egg", { piece_weight: 50 }));
+    const c = await ctx.products.add(item("Salt"));
     const dish = await ctx.dishes.add(
       {
         name: "bowl",
         lines: [
-          { product_id: a.id, grams: 100, pieces: null },
-          { product_id: b.id, grams: 150, pieces: null },
-          { product_id: c.id, grams: 200, pieces: null },
+          { product_id: a.id, grams: 72.5, pieces: null },
+          { product_id: b.id, grams: null, pieces: 1.5 },
+          { product_id: c.id, grams: 0.3, pieces: null },
         ],
       },
       NOON,
     );
-    const res = await split(ctx, TODAY, {
-      meal: "lunch",
-      dish_id: dish.dish.id,
-      lines: [
-        { position: 2, grams: 10 },
-        { position: 1, grams: 20 },
-      ],
-    });
+    const res = await pick(ctx, kind, TODAY, { meal: "lunch", dish_id: dish.dish.id });
     expect(res.statusCode).toBe(201);
-    const rows = await logRows(ctx, TODAY);
-    expect(rows.map((x) => [x.product_id, x.grams])).toEqual([
-      [a.id, 100],
-      [b.id, 20],
-      [c.id, 10],
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.product_id, x.grams, x.pieces])).toEqual([
+      [a.id, 73, null],
+      [b.id, null, 2],
+      [c.id, 1, null],
     ]);
-    expect(rows.every((x) => x.from_dish_id === dish.dish.id && x.dish_id === null)).toBe(true);
-    expect(res.json().entries.map((x: { from_dish_id: string }) => x.from_dish_id)).toEqual([dish.dish.id, dish.dish.id, dish.dish.id]);
   });
 
-  // cites: IF-001@1.5.0#addLogDishProducts, ADR-018/C-001
+  // cites: REQ-006/AC-022, REQ-006/AC-023, REQ-006/AC-024, REQ-006/AC-025, R-008, ADR-025/C-003
+  it("never changes the dish and creates no dish, and a later pick of the edited dish uses its new lines", async () => {
+    const ctx = setup();
+    const { white, dish } = await omelette(ctx);
+    await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id });
+    const edited = await ctx.dishes.edit(dish.dish.id, { lines: [{ product_id: white.id, grams: 80, pieces: null }] }, NOON);
+    expect(edited?.record.dish.id).toBeDefined();
+    const old = await ctx.dishes.get(dish.dish.id);
+    expect(old?.dish.lines.map((l) => [l.product_id, l.grams, l.pieces])).toEqual([
+      [white.id, 100, null],
+      [expect.any(String), null, 2],
+    ]);
+    expect((await rows(ctx, kind, TODAY)).map((x) => [x.product_id, x.grams])).toEqual([
+      [white.id, 100],
+      [expect.any(String), null],
+    ]);
+    const refused = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id });
+    expect(refused.json()).toMatchObject({ code: "entry.invalid", reasons: ["dish_not_selectable"] });
+    const fresh = await pick(ctx, kind, TODAY, { meal: "lunch", dish_id: edited?.record.dish.id });
+    expect(fresh.statusCode).toBe(201);
+    expect((await ctx.dishes.listByState("selectable")).length).toBe(1);
+  });
+
+  // cites: IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts, ADR-025
   it("refuses an unknown or a soft-deleted dish with entry.invalid and saves nothing", async () => {
     const ctx = setup();
     const { dish } = await omelette(ctx);
-    const unknown = await split(ctx, TODAY, { meal: "dinner", dish_id: "d-99" });
+    const unknown = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: "d-99" });
     expect(unknown.statusCode).toBe(400);
     expect(unknown.json()).toMatchObject({ code: "entry.invalid", reasons: ["dish_not_found"] });
     await ctx.dishes.softDelete(dish.dish.id, NOON);
-    const deleted = await split(ctx, TODAY, { meal: "dinner", dish_id: dish.dish.id });
+    const deleted = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id });
     expect(deleted.statusCode).toBe(400);
     expect(deleted.json()).toMatchObject({ code: "entry.invalid", reasons: ["dish_not_selectable"] });
-    expect(await logRows(ctx, TODAY)).toHaveLength(0);
+    expect(await rows(ctx, kind, TODAY)).toHaveLength(0);
   });
 
-  // cites: IF-001@1.5.0#addLogDishProducts, R-007
-  it("refuses bad overrides with the refused lines by index and saves nothing", async () => {
+  // cites: IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts, R-007
+  it("refuses pieces without a piece weight by dish line position and saves no line at all", async () => {
     const ctx = setup();
     const rice = await ctx.products.add(item("Rice"));
-    const chicken = await ctx.products.add(item("Chicken"));
-    const soup = await ctx.products.add(item("Soup"));
+    const plain = await ctx.products.add(item("Plain"));
     const dish = await ctx.dishes.add(
       {
-        name: "bowl",
+        name: "odd",
         lines: [
           { product_id: rice.id, grams: 100, pieces: null },
-          { product_id: chicken.id, grams: 150, pieces: null },
-          { product_id: soup.id, grams: 200, pieces: null },
+          { product_id: plain.id, grams: null, pieces: 2 },
         ],
       },
       NOON,
     );
-    const res = await split(ctx, TODAY, {
-      meal: "lunch",
-      dish_id: dish.dish.id,
-      lines: [
-        { position: 0, grams: 0 },
-        { position: 1, grams: 1, pieces: 1 },
-        { position: 9, grams: 5 },
-        { position: 2, pieces: 2 },
-      ],
-    });
+    const res = await pick(ctx, kind, TODAY, { meal: "lunch", dish_id: dish.dish.id });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({
-      code: "entry.invalid",
-      lines: [
-        { index: 0, reason: "amount_invalid" },
-        { index: 1, reason: "amount_invalid" },
-        { index: 2, reason: "line_unknown" },
-        { index: 3, reason: "piece_without_weight" },
-      ],
-    });
-    expect(await logRows(ctx, TODAY)).toHaveLength(0);
+    expect(res.json()).toMatchObject({ code: "entry.invalid", lines: [{ index: 1, reason: "piece_without_weight" }] });
+    expect(await rows(ctx, kind, TODAY)).toHaveLength(0);
   });
 
-  // cites: IF-001@1.5.0#addLogDishProducts
-  it("refuses a malformed body with request.invalid", async () => {
+  // cites: IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts, ADR-025
+  it("refuses a malformed body, amount overrides and a line list with request.invalid", async () => {
     const ctx = setup();
     const { dish } = await omelette(ctx);
     const bodies = [
       { dish_id: dish.dish.id },
       { meal: "dinner" },
       { meal: "snack", dish_id: dish.dish.id },
+      { meal: "dinner", dish_id: 5 },
       { meal: "dinner", dish_id: dish.dish.id, extra: 1 },
-      { meal: "dinner", dish_id: dish.dish.id, lines: "x" },
-      { meal: "dinner", dish_id: dish.dish.id, lines: [{ grams: 5 }] },
-      { meal: "dinner", dish_id: dish.dish.id, lines: [{ position: 0, grams: 5 }, { position: 0, grams: 6 }] },
+      { meal: "dinner", dish_id: dish.dish.id, lines: [{ position: 0, grams: 150 }] },
     ];
     for (const payload of bodies) {
-      const res = await split(ctx, TODAY, payload);
+      const res = await pick(ctx, kind, TODAY, payload);
       expect(res.statusCode).toBe(400);
       expect(res.json().code).toBe("request.invalid");
     }
-    expect(await logRows(ctx, TODAY)).toHaveLength(0);
+    expect(await rows(ctx, kind, TODAY)).toHaveLength(0);
   });
 
-  // cites: IF-001@1.5.0#addLogDishProducts, A-035
-  it("takes an earlier day and refuses a day after today with log.day_out_of_range", async () => {
+  // cites: IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts, R-013
+  it("refuses a day out of the window before it looks at the dish", async () => {
     const ctx = setup();
     const { dish } = await omelette(ctx);
-    const body = { meal: "dinner", dish_id: dish.dish.id };
-    expect((await split(ctx, "2026-01-10", body)).statusCode).toBe(201);
-    const late = await split(ctx, "2026-01-16", body);
+    const [date, code] = OUT_OF_RANGE[kind];
+    const late = await pick(ctx, kind, date, { meal: "dinner", dish_id: dish.dish.id });
     expect(late.statusCode).toBe(422);
-    expect(late.json().code).toBe("log.day_out_of_range");
-    expect(await logRows(ctx, "2026-01-16")).toHaveLength(0);
+    expect(late.json().code).toBe(code);
+    expect(await rows(ctx, kind, date)).toHaveLength(0);
   });
 
-  // cites: REQ-014/AC-011, R-013, IF-001@1.5.0#addLogDishProducts
-  it("refuses a closed day with day.closed and saves nothing", async () => {
+  // cites: REQ-013/AC-014, REQ-014/AC-019, R-013, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
+  it("refuses a closed day with day.closed and saves nothing, even for an unknown dish", async () => {
     const ctx = setup();
     const { dish } = await omelette(ctx);
     ctx.plans.seedClosed(TODAY);
-    const res = await split(ctx, TODAY, { meal: "dinner", dish_id: dish.dish.id });
+    const res = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: dish.dish.id });
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe("day.closed");
-    expect(await logRows(ctx, TODAY)).toHaveLength(0);
+    expect((await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: "d-99" })).statusCode).toBe(409);
+    expect(await rows(ctx, kind, TODAY)).toHaveLength(0);
   });
 
-  // cites: IF-001@1.5.0#addLogDishProducts
+  // cites: IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
   it("requires the Owner session", async () => {
     const ctx = setup(false);
-    const res = await split(ctx, TODAY, { meal: "dinner", dish_id: "d-1" });
+    const res = await pick(ctx, kind, TODAY, { meal: "dinner", dish_id: "d-1" });
     expect(res.statusCode).toBe(401);
     expect(res.json().code).toBe("auth.required");
   });

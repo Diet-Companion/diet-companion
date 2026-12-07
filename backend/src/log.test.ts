@@ -46,6 +46,19 @@ const confirm = (ctx: Ctx, date: string, meal: string) =>
   ctx.app.inject({ method: "POST", url: `/days/${date}/log/meals/${meal}/confirm` });
 const logRows = async (ctx: Ctx, date: string) => (await ctx.plans.read(date, "log")).entries;
 
+/** A whole-dish row of the plan or log as saved before IF-001@2.0.0 (A-054); the API no longer writes one, so the test seeds the store. */
+async function seedWholeDish(ctx: Ctx, kind: "plan" | "log", meal: "lunch" | "dinner") {
+  const egg = await ctx.products.add(item("Egg"));
+  const dish = await ctx.dishes.add({ name: "omelette", lines: [{ product_id: egg.id, grams: 100, pieces: null }] }, NOON);
+  const saved = await ctx.plans.mutate(
+    TODAY,
+    NOON,
+    (tx) => tx.add({ meal, product_id: null, dish_id: dish.dish.id, grams: null, pieces: null, from_dish_id: null }),
+    kind,
+  );
+  return { dish, saved };
+}
+
 describe("confirm a meal as planned", () => {
   // cites: REQ-014/AC-001, IF-001@1.5.0#confirmMealAsPlanned
   it("copies 100 g rice and 150 g chicken of the lunch plan into the lunch log", async () => {
@@ -65,6 +78,19 @@ describe("confirm a meal as planned", () => {
       ["lunch", rice.id, 100],
       ["lunch", chicken.id, 150],
     ]);
+  });
+
+  // cites: REQ-014/AC-025, IF-001@2.0.0#confirmMealAsPlanned
+  it("copies a whole-dish plan entry saved before 2.0.0 to the log unchanged", async () => {
+    const ctx = setup();
+    const { dish } = await seedWholeDish(ctx, "plan", "dinner");
+    const res = await confirm(ctx, TODAY, "dinner");
+    expect(res.statusCode).toBe(201);
+    expect(res.json().entries[0]).toMatchObject({ dish: { id: dish.dish.id }, product: null, grams: null, pieces: null });
+    expect((await logRows(ctx, TODAY)).map((x) => [x.product_id, x.dish_id, x.grams, x.pieces, x.from_dish_id])).toEqual([
+      [null, dish.dish.id, null, null, null],
+    ]);
+    expect((await ctx.plans.read(TODAY)).entries).toHaveLength(1);
   });
 
   // cites: REQ-014/AC-002, IF-001@1.5.0#changeLogEntry
@@ -120,14 +146,31 @@ describe("log entries", () => {
     expect((await logRows(ctx, TODAY)).map((x) => [x.product_id, x.grams])).toEqual([[soup.id, 200]]);
   });
 
-  // cites: REQ-014/AC-004, R-007, IF-001@1.5.0#addLogEntry
-  it("logs a whole dish portion at dinner", async () => {
+  // cites: IF-001@2.0.0#addLogEntry, ADR-026/C-001
+  it("refuses a body with dish_id as request.invalid and saves nothing", async () => {
     const ctx = setup();
     const egg = await ctx.products.add(item("Egg"));
     const dish = await ctx.dishes.add({ name: "omelette", lines: [{ product_id: egg.id, grams: 100, pieces: null }] }, NOON);
     const res = await logAdd(ctx, TODAY, { meal: "dinner", dish_id: dish.dish.id });
-    expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ meal: "dinner", dish: { id: dish.dish.id }, product: null, grams: null, pieces: null });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("request.invalid");
+    expect(await logRows(ctx, TODAY)).toHaveLength(0);
+  });
+
+  // cites: REQ-014/AC-022, REQ-014/AC-023, REQ-014/AC-024, REQ-006/AC-027, IF-001@2.0.0#getDayLog
+  it("reads a whole-dish entry saved before 2.0.0, removes it, and refuses a portion change", async () => {
+    const ctx = setup();
+    const { dish, saved } = await seedWholeDish(ctx, "log", "dinner");
+    const sheet = (await logGet(ctx, TODAY)).json();
+    const dinner = sheet.meals.find((m: { meal: string }) => m.meal === "dinner");
+    expect(dinner.entries[0]).toMatchObject({ id: saved.id, dish: { id: dish.dish.id }, product: null });
+    const patch = await ctx.app.inject({ method: "PATCH", url: `/days/${TODAY}/log/entries/${saved.id}`, payload: { grams: 50 } });
+    expect(patch.statusCode).toBe(400);
+    expect(patch.json()).toMatchObject({ code: "entry.invalid", reasons: ["amount_on_dish"] });
+    expect(await logRows(ctx, TODAY)).toHaveLength(1);
+    const gone = await ctx.app.inject({ method: "DELETE", url: `/days/${TODAY}/log/entries/${saved.id}` });
+    expect(gone.statusCode).toBe(204);
+    expect(await logRows(ctx, TODAY)).toHaveLength(0);
   });
 
   // cites: REQ-014/AC-005, IF-001@1.5.0#addLogEntry
