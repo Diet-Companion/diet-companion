@@ -112,6 +112,8 @@ jobs:
           echo "allowed=true" >> "$GITHUB_OUTPUT"
 
   read:
+    # S-SEC-012 / S-SEC-006: the trace store's keys are environment secrets, reachable from main only.
+    environment: agent-tracing
     needs: gate
     if: needs.gate.outputs.allowed == 'true'
     runs-on: ubuntu-24.04
@@ -204,11 +206,12 @@ jobs:
           # The operator's Claude subscription, from `claude setup-token`. No ANTHROPIC_API_KEY is
           # passed: it would take precedence and bill the Console account instead.
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Agent tracing (operator decision, 2026-12-08). Off unless AGENT_TRACING is 'true' and both keys are set.
+          # Agent tracing (S-SEC-012). The keys live in the `agent-tracing` environment, limited to main.
           AGENT_TRACING: ${{ vars.AGENT_TRACING }}
           LANGFUSE_HOST: ${{ vars.LANGFUSE_HOST }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           DISABLE_AUTOUPDATER: "1"
         run: |
@@ -225,7 +228,28 @@ jobs:
           # content, exported to Langfuse (operator decision, 2026-12-08). A carve-out from S-SEC-004: these spans
           # are not redacted by the recorder. --restricted keeps the file tools inside the checkout and the input
           # directory, so the job's environment can't reach a span. Live runs only; eval runs never export.
-          if [ "${AGENT_TRACING:-}" = true ] && [ -n "${LANGFUSE_PUBLIC_KEY:-}" ] && [ -n "${LANGFUSE_SECRET_KEY:-}" ]; then
+          # S-SEC-012 bounds, checked here and failing closed (tracing stays off if any fails or can't be read):
+          # residency `unrestricted` and no production-derived `exports` (human-only config on the base branch),
+          # the repo and its issue tracker public. Case 1 of the secrets bound holds by construction:
+          # prepare_agent.py refuses an agent whose tools aren't a subset of Read, Glob, Grep, and this step
+          # passes only those, so no traced agent runs code.
+          trace_why=""
+          if [ "${AGENT_TRACING:-}" != true ]; then trace_why="switch off"
+          elif [ -z "${LANGFUSE_PUBLIC_KEY:-}" ] || [ -z "${LANGFUSE_SECRET_KEY:-}" ]; then trace_why="keys not set"
+          elif [ "${REPO_PRIVATE:-}" != false ]; then trace_why="repo or tracker not public"
+          else
+            trace_why="$(python - <<'PY' 2>/dev/null || echo "product config unreadable"
+          import os, yaml
+          p = yaml.safe_load(open(".staff/product.yml")) or {}
+          d = yaml.safe_load(open(".staff/delivery.yml")) or {} if os.path.exists(".staff/delivery.yml") else {}
+          if (p.get("residency") or {}).get("regions") != "unrestricted":
+              print("residency not unrestricted")
+          elif d.get("exports"):
+              print("production-derived exports declared")
+          PY
+          )"
+          fi
+          if [ -z "$trace_why" ]; then
             export CLAUDE_CODE_ENABLE_TELEMETRY=1 CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1
             export OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none
             export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
@@ -234,6 +258,8 @@ jobs:
             export OTEL_LOG_USER_PROMPTS=1 OTEL_LOG_ASSISTANT_RESPONSES=1 OTEL_LOG_TOOL_DETAILS=1 OTEL_LOG_TOOL_CONTENT=1
             export OTEL_RESOURCE_ATTRIBUTES="service.name=staff-architect,staff.agent=architect,staff.run_id=$RUN_ID,staff.model=$MODEL"
             echo "Agent tracing: on"
+          else
+            echo "Agent tracing: off ($trace_why)"
           fi
           unset LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY
           timeout 1740 claude -p \
