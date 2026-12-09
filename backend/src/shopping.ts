@@ -2,10 +2,17 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { BalanceStore } from "./balance-store.js";
 import type { DishStore } from "./dish-store.js";
 import { MEALS, type PlanStore } from "./plan-store.js";
-import { isSelectable, toProductResponse, type ProductResponse, type ProductStore } from "./products.js";
+import { isSelectable, toProductResponse, type ProductRecord, type ProductResponse, type ProductStore } from "./products.js";
 import { readHistory } from "./shopping-history.js";
 import { amountOf, amountReasons, readFields, type EntryReason } from "./shopping-entry.js";
-import type { NewShoppingEntry, ShoppingPlanStore, StoredShoppingPlan } from "./shopping-plan-store.js";
+import { sizePartner, weightOf, type PairReason } from "./shopping-pair.js";
+import type {
+  NewShoppingEntry,
+  ShoppingAmount,
+  ShoppingPlanStore,
+  StoredShoppingEntry,
+  StoredShoppingPlan,
+} from "./shopping-plan-store.js";
 import { suggestShoppingEntries, weekWindow } from "./shopping-suggestion.js";
 import { TARGET_NUTRIENTS, type TargetNutrient, type TargetStore } from "./target-store.js";
 import { rangesInForce } from "./targets.js";
@@ -32,7 +39,15 @@ export interface ShoppingRouteDeps {
 const DAYS_IN_WEEK = 7;
 const UNITS: Record<TargetNutrient, "kcal" | "g"> = { calories: "kcal", protein: "g", fat: "g" };
 
-/** IF-001@2.1.0 ShoppingEntry. Marks, pairs and the week-end status arrive in slices 4 and 5 (ADR-029). */
+/** IF-001@2.1.0 AlternativeRef: the other entry of a pair, with its exact product's name and shop (REQ-018/AC-032). */
+interface AlternativeRef {
+  entry_id: string;
+  product_id: string;
+  name: string;
+  shop: string;
+}
+
+/** IF-001@2.1.0 ShoppingEntry. Marks and the week-end status arrive in slice 5 (ADR-029). */
 interface ShoppingEntryResponse {
   id: string;
   position: number;
@@ -42,8 +57,8 @@ interface ShoppingEntryResponse {
   weight_grams: number;
   mark: null;
   status: "unmarked";
-  alternative: null;
-  counts_towards_targets: true;
+  alternative: AlternativeRef | null;
+  counts_towards_targets: boolean;
 }
 
 interface MealTarget {
@@ -88,9 +103,31 @@ async function requireOwner(deps: ShoppingRouteDeps, request: FastifyRequest): P
 }
 
 /**
+ * The amount of the partner of `entry` when `entry` has `amount`, so both give the same protein (R-017, A-010).
+ * Undefined when a product is missing or has 0 protein, which a pair never has.
+ */
+async function partnerSize(
+  deps: ShoppingRouteDeps,
+  entry: StoredShoppingEntry,
+  amount: ShoppingAmount,
+  partner: StoredShoppingEntry,
+): Promise<ShoppingAmount | undefined> {
+  const mine = await deps.products.get(entry.product_id);
+  const theirs = await deps.products.get(partner.product_id);
+  if (!mine || !theirs || mine.product.protein === 0 || theirs.product.protein === 0) return undefined;
+  return sizePartner({
+    entryWeight: weightOf(amount, mine.product.piece_weight),
+    entryProtein: mine.product.protein,
+    partnerProtein: theirs.product.protein,
+    partnerPieceWeight: theirs.product.piece_weight,
+    partnerInPieces: partner.pieces !== null,
+  });
+}
+
+/**
  * IF-001@2.1.0 ShoppingPlan from the stored plan. Each product is read from its exact row on every call (ADR-027/C-004).
  * The totals are per-100 g value times weight, compared by the one function of ADR-021/C-001 against 7 times the daily
- * range in force today (R-015, A-065). Every entry counts until pairs exist (slice 4).
+ * range in force today (R-015, A-065). Of a pair, only the entry with the lower position counts (A-064, REQ-018/AC-014).
  */
 export async function toShoppingPlanResponse(
   deps: ShoppingRouteDeps,
@@ -99,14 +136,25 @@ export async function toShoppingPlanResponse(
 ): Promise<ShoppingPlanResponse> {
   const ranges = await rangesInForce(deps.targets, today);
   const balance = await deps.balance.read();
-  const entries: ShoppingEntryResponse[] = [];
-  const valued: Values[] = [];
-  for (const stored of [...plan.entries].sort((a, b) => a.position - b.position)) {
+  const sorted = [...plan.entries].sort((a, b) => a.position - b.position);
+  const byId = new Map(sorted.map((stored) => [stored.id, stored]));
+  const records = new Map<string, ProductRecord>();
+  for (const stored of sorted) {
     const found = await deps.products.get(stored.product_id);
     if (!found) throw new Error("a shopping plan entry names a product that does not exist");
+    records.set(stored.id, found);
+  }
+  const entries: ShoppingEntryResponse[] = [];
+  const valued: Values[] = [];
+  for (const stored of sorted) {
+    const found = records.get(stored.id);
+    if (!found) continue;
+    const partner = stored.alternative_entry_id === null ? undefined : byId.get(stored.alternative_entry_id);
+    const partnerRecord = partner ? records.get(partner.id) : undefined;
+    const counts = !(partner && stored.position > partner.position);
     const weight = stored.grams ?? (stored.pieces ?? 0) * (found.product.piece_weight ?? 0);
     const { calories, protein, fat } = found.product;
-    valued.push({ calories: (calories * weight) / 100, protein: (protein * weight) / 100, fat: (fat * weight) / 100 });
+    if (counts) valued.push({ calories: (calories * weight) / 100, protein: (protein * weight) / 100, fat: (fat * weight) / 100 });
     entries.push({
       id: stored.id,
       position: stored.position,
@@ -116,8 +164,16 @@ export async function toShoppingPlanResponse(
       weight_grams: weight,
       mark: null,
       status: "unmarked",
-      alternative: null,
-      counts_towards_targets: true,
+      alternative:
+        partner && partnerRecord
+          ? {
+              entry_id: partner.id,
+              product_id: partner.product_id,
+              name: partnerRecord.product.name,
+              shop: partnerRecord.product.shop,
+            }
+          : null,
+      counts_towards_targets: counts,
     });
   }
   const sum = sumValues(valued);
@@ -167,6 +223,8 @@ export function registerShoppingPlanRoutes(app: FastifyInstance, deps: ShoppingR
     sendError(request, reply, 400, "request.invalid", "The body is empty or has a field that is not allowed.");
   const refused = (request: FastifyRequest, reply: FastifyReply, reasons: EntryReason[]): FastifyReply =>
     sendError(request, reply, 400, "shopping.entry_invalid", "The entry was refused.", { reasons });
+  const pairRefused = (request: FastifyRequest, reply: FastifyReply, reasons: PairReason[]): FastifyReply =>
+    sendError(request, reply, 400, "shopping.pair_invalid", "The pair was refused.", { reasons });
   // Every write answers with the full plan, as getShoppingPlan does (IF-001@2.1.0).
   const answer = async (reply: FastifyReply, status: number, plan: StoredShoppingPlan): Promise<FastifyReply> =>
     reply.code(status).send(await toShoppingPlanResponse(deps, plan, todayIn(clock(), deps.timeZone)));
@@ -240,27 +298,78 @@ export function registerShoppingPlanRoutes(app: FastifyInstance, deps: ShoppingR
     return answer(reply, 201, saved);
   });
 
-  // IF-001@2.1.0 changeShoppingEntry: a new amount. The mark stays; the alternative resize arrives in slice 4.
+  // IF-001@2.1.0 changeShoppingEntry: a new amount. The mark stays. An entry in a pair resizes its partner in the same
+  // transaction so both give the same protein (R-017, REQ-018/AC-013, ADR-027/C-005).
   app.patch("/shopping/plan/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const fields = readFields(request.body, ["grams", "pieces"]);
     if (!fields || Object.keys(fields).length === 0) return badBody(request, reply);
     const entryId = (request.params as { entryId: string }).entryId;
-    const entry = (await deps.shopping.read())?.entries.find((stored) => stored.id === entryId);
-    if (!entry) return noEntry(request, reply);
+    const plan = await deps.shopping.read();
+    const entry = plan?.entries.find((stored) => stored.id === entryId);
+    if (!plan || !entry) return noEntry(request, reply);
     const found = await deps.products.get(entry.product_id);
     const reasons = amountReasons(fields.grams, fields.pieces, found ? found.product.piece_weight !== undefined : true);
     if (reasons.length > 0) return refused(request, reply, reasons);
-    const saved = await deps.shopping.changeEntry(entryId, amountOf(fields));
+    const amount = amountOf(fields);
+    const partner =
+      entry.alternative_entry_id === null ? undefined : plan.entries.find((stored) => stored.id === entry.alternative_entry_id);
+    const partnerAmount = partner ? await partnerSize(deps, entry, amount, partner) : undefined;
+    const saved = await deps.shopping.changeEntry(
+      entryId,
+      amount,
+      partner && partnerAmount ? { entryId: partner.id, amount: partnerAmount } : undefined,
+    );
     if (!saved) return noEntry(request, reply);
     return answer(reply, 200, saved);
   });
 
-  // IF-001@2.1.0 removeShoppingEntry (REQ-018/AC-007).
+  // IF-001@2.1.0 removeShoppingEntry (REQ-018/AC-007, AC-035): the partner stays with its amount and no pointer names
+  // the removed entry afterwards; the store clears it in the same transaction.
   app.delete("/shopping/plan/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const saved = await deps.shopping.removeEntry((request.params as { entryId: string }).entryId);
     if (!saved) return noEntry(request, reply);
+    return answer(reply, 200, saved);
+  });
+
+  // IF-001@2.1.0 pairShoppingEntries (ADR-027/C-005, REQ-018/AC-013, AC-032). This entry keeps its amount; the partner is
+  // sized so both give the same protein. Order: body shape, unknown entry, then every refusal reason together.
+  app.put("/shopping/plan/entries/:entryId/alternative", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const fields = readFields(request.body, ["alternative_entry_id"]);
+    const partnerId = fields?.alternative_entry_id;
+    if (!fields || typeof partnerId !== "string" || partnerId === "") return badBody(request, reply);
+    const entryId = (request.params as { entryId: string }).entryId;
+    const plan = await deps.shopping.read();
+    const entry = plan?.entries.find((stored) => stored.id === entryId);
+    if (!plan || !entry) return noEntry(request, reply);
+    if (partnerId === entryId) return pairRefused(request, reply, ["same_entry"]);
+    const partner = plan.entries.find((stored) => stored.id === partnerId);
+    const reasons: PairReason[] = [];
+    if (!partner) reasons.push("partner_not_found");
+    if (entry.alternative_entry_id !== null || (partner && partner.alternative_entry_id !== null)) reasons.push("already_paired");
+    const mine = (await deps.products.get(entry.product_id))?.product;
+    const theirs = partner ? (await deps.products.get(partner.product_id))?.product : undefined;
+    // A-010: a product with 0 protein per 100 g cannot be paired.
+    if (mine?.protein === 0 || theirs?.protein === 0) reasons.push("no_protein");
+    if (reasons.length > 0) return pairRefused(request, reply, reasons);
+    const amount = partner ? await partnerSize(deps, entry, { grams: entry.grams, pieces: entry.pieces }, partner) : undefined;
+    if (!partner || !amount) return noEntry(request, reply);
+    const saved = await deps.shopping.pairEntries(entryId, partnerId, amount);
+    if (!saved) return pairRefused(request, reply, ["already_paired"]);
+    return answer(reply, 200, saved);
+  });
+
+  // IF-001@2.1.0 unpairShoppingEntries: both keep their amounts and both count. An entry in no pair: not_paired.
+  app.delete("/shopping/plan/entries/:entryId/alternative", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const entryId = (request.params as { entryId: string }).entryId;
+    const entry = (await deps.shopping.read())?.entries.find((stored) => stored.id === entryId);
+    if (!entry) return noEntry(request, reply);
+    if (entry.alternative_entry_id === null) return pairRefused(request, reply, ["not_paired"]);
+    const saved = await deps.shopping.unpairEntries(entryId);
+    if (!saved) return pairRefused(request, reply, ["not_paired"]);
     return answer(reply, 200, saved);
   });
 }

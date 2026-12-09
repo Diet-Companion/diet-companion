@@ -36,6 +36,12 @@ export interface ShoppingAmount {
   pieces: number | null;
 }
 
+/** The partner of a pair that is resized together with the entry that changed (ADR-027/C-005). */
+export interface PartnerResize {
+  entryId: string;
+  amount: ShoppingAmount;
+}
+
 /** Storage seam for the weekly shopping plan. Only CMP-002 reaches the database (ADR-003/C-002). */
 export interface ShoppingPlanStore {
   /** The one plan with its entries, or undefined when none was started. */
@@ -49,10 +55,23 @@ export interface ShoppingPlanStore {
   replace(plan: NewShoppingPlan, suggest: () => Promise<NewShoppingEntry[]>, at: Date): Promise<StoredShoppingPlan>;
   /** Adds an entry after the existing ones and returns the plan. Undefined when no plan exists. */
   addEntry(entry: NewShoppingEntry): Promise<StoredShoppingPlan | undefined>;
-  /** Sets the amount of an entry and keeps its mark. Returns the plan, or undefined when no entry has this id. */
-  changeEntry(entryId: string, amount: ShoppingAmount): Promise<StoredShoppingPlan | undefined>;
-  /** Removes an entry; an alternative that named it no longer does. Returns the plan, or undefined for an unknown id. */
+  /**
+   * Sets the amount of an entry and keeps its mark. With `partner`, the partner's amount is set in the same
+   * transaction (ADR-027/C-005). Returns the plan, or undefined when no entry has this id (nothing changes then).
+   */
+  changeEntry(entryId: string, amount: ShoppingAmount, partner?: PartnerResize): Promise<StoredShoppingPlan | undefined>;
+  /**
+   * Removes an entry; no pointer names it afterwards, the partner's own pointer included, in the same transaction.
+   * Returns the plan, or undefined for an unknown id.
+   */
   removeEntry(entryId: string): Promise<StoredShoppingPlan | undefined>;
+  /**
+   * Pairs two entries in one transaction (ADR-027/C-005): both pointers are set and the partner gets `partnerAmount`.
+   * Undefined, with nothing changed, when either entry is missing or already in a pair, or both ids are the same.
+   */
+  pairEntries(entryId: string, partnerId: string, partnerAmount: ShoppingAmount): Promise<StoredShoppingPlan | undefined>;
+  /** Clears both pointers in one transaction; amounts stay. Undefined when the entry is missing or in no pair. */
+  unpairEntries(entryId: string): Promise<StoredShoppingPlan | undefined>;
 }
 
 function copyPlan(plan: StoredShoppingPlan): StoredShoppingPlan {
@@ -105,11 +124,16 @@ export class InMemoryShoppingPlanStore implements ShoppingPlanStore {
     return copyPlan(this.current);
   }
 
-  async changeEntry(entryId: string, amount: ShoppingAmount): Promise<StoredShoppingPlan | undefined> {
+  async changeEntry(entryId: string, amount: ShoppingAmount, partner?: PartnerResize): Promise<StoredShoppingPlan | undefined> {
     const entry = this.current?.entries.find((stored) => stored.id === entryId);
     if (!this.current || !entry) return undefined;
     entry.grams = amount.grams;
     entry.pieces = amount.pieces;
+    const other = partner ? this.current.entries.find((stored) => stored.id === partner.entryId) : undefined;
+    if (partner && other) {
+      other.grams = partner.amount.grams;
+      other.pieces = partner.amount.pieces;
+    }
     return copyPlan(this.current);
   }
 
@@ -118,6 +142,29 @@ export class InMemoryShoppingPlanStore implements ShoppingPlanStore {
     this.current.entries = this.current.entries.filter((stored) => stored.id !== entryId);
     for (const stored of this.current.entries) {
       if (stored.alternative_entry_id === entryId) stored.alternative_entry_id = null;
+    }
+    return copyPlan(this.current);
+  }
+
+  async pairEntries(entryId: string, partnerId: string, partnerAmount: ShoppingAmount): Promise<StoredShoppingPlan | undefined> {
+    if (!this.current || entryId === partnerId) return undefined;
+    const entry = this.current.entries.find((stored) => stored.id === entryId);
+    const partner = this.current.entries.find((stored) => stored.id === partnerId);
+    if (!entry || !partner) return undefined;
+    if (entry.alternative_entry_id !== null || partner.alternative_entry_id !== null) return undefined;
+    entry.alternative_entry_id = partner.id;
+    partner.alternative_entry_id = entry.id;
+    partner.grams = partnerAmount.grams;
+    partner.pieces = partnerAmount.pieces;
+    return copyPlan(this.current);
+  }
+
+  async unpairEntries(entryId: string): Promise<StoredShoppingPlan | undefined> {
+    const entry = this.current?.entries.find((stored) => stored.id === entryId);
+    if (!this.current || !entry || entry.alternative_entry_id === null) return undefined;
+    const partnerId = entry.alternative_entry_id;
+    for (const stored of this.current.entries) {
+      if (stored.id === entryId || stored.id === partnerId) stored.alternative_entry_id = null;
     }
     return copyPlan(this.current);
   }
