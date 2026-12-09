@@ -121,11 +121,15 @@ describe("PostgresShoppingPlanStore.setMark", () => {
 describe("readShopOrder", () => {
   // cites: REQ-019/AC-009, ADR-027/C-006
   it("returns the shops seeded by migration 009 first, then two new shops in the order they were added", async () => {
+    // Other tests of this file may already have added shops; only what this test adds is asserted as new.
+    const existing = (await readShopOrder(pool)).map((row) => row.shop_key);
+    expect(existing.slice(0, 2)).toEqual(["alpha", "zeta"]);
     await products.add(newProduct("Order 1", "Omega Shop"));
     await products.add(newProduct("Order 2", "Delta Shop"));
+    // Same shop as Order 1 once normalised: it adds no row.
     await products.add(newProduct("Order 3", "OMEGA  shop"));
     const rows = await readShopOrder(pool);
-    expect(rows.map((row) => row.shop_key)).toEqual(["alpha", "zeta", "omega shop", "delta shop"]);
-    expect(rows.map((row) => row.shop)).toEqual(["Alpha", "Zeta", "Omega Shop", "Delta Shop"]);
+    expect(rows.map((row) => row.shop_key)).toEqual([...existing, "omega shop", "delta shop"]);
+    expect(rows.slice(-2).map((row) => row.shop)).toEqual(["Omega Shop", "Delta Shop"]);
   });
 });

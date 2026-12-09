@@ -421,8 +421,13 @@ jobs:
               | while IFS=$'\t' read -r id name; do
                   case "$id" in *[!0-9]*) continue ;; esac
                   case "$name" in *[!a-z0-9_-]*) continue ;; esac
-                  # The end of the log is where the failures are; timestamps dropped to save room.
-                  gh api "repos/$REPO/actions/jobs/$id/logs" | sed -E 's/^[0-9T:.-]+Z //' | tail -c 6000 > "$p/logs/$name.log"
+                  # The end of the log is where the failures are; timestamps dropped to save room. Test runners
+                  # colour their output, and gh refuses to print a body with terminal escape sequences unless
+                  # allowed; the sequences and any other control characters (tab and newline kept) are stripped
+                  # before the tail is written, so none reaches the model or a terminal.
+                  gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$id/logs" \
+                    | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/^[0-9T:.-]+Z //' | tr -d '\000-\010\013-\037\177' \
+                    | tail -c 6000 > "$p/logs/$name.log"
                 done
             extra=(--failed-logs "$p/logs" --check-round "$CHECK_ROUND")
           fi
