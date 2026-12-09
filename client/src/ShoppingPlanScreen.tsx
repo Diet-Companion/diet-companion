@@ -1,10 +1,25 @@
 import { useEffect, useState } from "react";
 import { ShoppingPlanView } from "./ShoppingPlanView";
-import type { ShoppingApi } from "./shoppingApi";
-import { cancelStart, confirmStart, loadPlan, pressStart, type PlanOutcome, type PlanState } from "./shoppingPlanLogic";
+import type { ShoppingApi, ShoppingChoice, ShoppingEditApi } from "./shoppingApi";
+import {
+  EMPTY_ADD,
+  addEntry,
+  cancelStart,
+  changeEntry,
+  confirmStart,
+  loadPlan,
+  pressStart,
+  removeEntry,
+  startEdit,
+  unitOf,
+  type AddDraft,
+  type EditDraft,
+  type PlanOutcome,
+  type PlanState,
+} from "./shoppingPlanLogic";
 
 export interface ShoppingPlanScreenProps {
-  api: ShoppingApi;
+  api: ShoppingApi & ShoppingEditApi;
   onUnauthorized: () => void;
   onBack: () => void;
 }
@@ -14,8 +29,12 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
   const { api, onUnauthorized } = props;
   const [state, setState] = useState<PlanState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [choices, setChoices] = useState<ShoppingChoice[]>([]);
+  // What the Owner typed stays after a refusal and clears after a save.
+  const [add, setAdd] = useState<AddDraft>(EMPTY_ADD);
+  const [editing, setEditing] = useState<EditDraft | null>(null);
 
-  async function run(pending: Promise<PlanOutcome>) {
+  async function run(pending: Promise<PlanOutcome>, onSaved?: () => void) {
     setBusy(true);
     const outcome = await pending;
     setBusy(false);
@@ -23,12 +42,23 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
       onUnauthorized();
     } else {
       setState(outcome.state);
+      if (outcome.state.error === null && onSaved) onSaved();
     }
+  }
+
+  async function loadChoices() {
+    const result = await api.listSelectableProducts();
+    if (result.kind === "ok") setChoices(result.products);
+    else if (result.kind === "unauthorized") onUnauthorized();
   }
 
   useEffect(() => {
     void run(loadPlan(api));
+    void loadChoices();
   }, []);
+
+  const entries = state?.plan?.entries ?? [];
+  const chosen = choices.find((c) => c.id === add.productId);
 
   return (
     <ShoppingPlanView
@@ -45,6 +75,30 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
         if (!busy) void run(loadPlan(api));
       }}
       onBack={props.onBack}
+      edit={{
+        choices,
+        add,
+        editing,
+        onSelect: (productId) => setAdd((a) => ({ ...a, productId })),
+        onAddAmount: (amount) => setAdd((a) => ({ ...a, amount })),
+        onAdd: () => {
+          if (!state || busy) return;
+          const unit = chosen?.by_piece === true ? "pieces" : "grams";
+          void run(addEntry(api, state, add, unit), () => setAdd(EMPTY_ADD));
+        },
+        onEdit: (entry) => setEditing(startEdit(entry)),
+        onEditAmount: (amount) => setEditing((e) => (e ? { ...e, amount } : e)),
+        onSave: () => {
+          if (!state || busy || !editing) return;
+          const entry = entries.find((e) => e.id === editing.entryId);
+          if (!entry) return;
+          void run(changeEntry(api, state, entry.id, editing.amount, unitOf(entry)), () => setEditing(null));
+        },
+        onRemove: (entryId) => {
+          if (!state || busy) return;
+          void run(removeEntry(api, state, entryId), () => setEditing((e) => (e && e.entryId === entryId ? null : e)));
+        },
+      }}
     />
   );
 }

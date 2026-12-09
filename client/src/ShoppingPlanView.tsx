@@ -1,7 +1,14 @@
 import { MEAL_LABELS } from "./balanceApi";
 import type { NutrientResult } from "./planApi";
-import type { ShoppingEntry } from "./shoppingApi";
-import { periodText, type PlanState } from "./shoppingPlanLogic";
+import type { ShoppingChoice, ShoppingEntry } from "./shoppingApi";
+import {
+  periodText,
+  refusalTexts,
+  type AddDraft,
+  type EditDraft,
+  type PlanState,
+  type ShoppingFailure,
+} from "./shoppingPlanLogic";
 
 const LABELS: Record<NutrientResult["nutrient"], string> = {
   calories: "Calories",
@@ -10,6 +17,21 @@ const LABELS: Record<NutrientResult["nutrient"], string> = {
 };
 
 export const ERROR_TEXT = "The shopping plan could not be read or started. Nothing was changed.";
+
+/** Entry editing: the drafts the Owner typed and the handlers (REQ-018/AC-006 to AC-008). */
+export interface ShoppingEditProps {
+  /** The selectable products only (REQ-020/AC-013). */
+  choices: ShoppingChoice[];
+  add: AddDraft;
+  editing: EditDraft | null;
+  onSelect: (productId: string) => void;
+  onAddAmount: (text: string) => void;
+  onAdd: () => void;
+  onEdit: (entry: ShoppingEntry) => void;
+  onEditAmount: (text: string) => void;
+  onSave: () => void;
+  onRemove: (entryId: string) => void;
+}
 
 export interface ShoppingPlanViewProps {
   /** Null while the plan is being read. */
@@ -20,11 +42,14 @@ export interface ShoppingPlanViewProps {
   onCancel: () => void;
   onRetry: () => void;
   onBack: () => void;
+  edit?: ShoppingEditProps;
 }
 
-function EntryRow(props: { entry: ShoppingEntry }) {
-  const { entry } = props;
+function EntryRow(props: { entry: ShoppingEntry; edit?: ShoppingEditProps; busy: boolean }) {
+  const { entry, edit } = props;
   const p = entry.product;
+  const draft = edit?.editing ?? null;
+  const editing = draft !== null && draft.entryId === entry.id ? draft : null;
   return (
     <li data-testid={`shopping-entry-row-${entry.id}`}>
       <strong>{p.name}</strong>
@@ -33,7 +58,100 @@ function EntryRow(props: { entry: ShoppingEntry }) {
       {entry.pieces !== null ? (
         <p data-testid={`shopping-entry-pieces-${entry.id}`}>{`${entry.pieces} pieces`}</p>
       ) : null}
+      {edit ? (
+        <>
+          {editing ? (
+            <>
+              <input
+                type="text"
+                inputMode="numeric"
+                data-testid={`shopping-entry-edit-amount-${entry.id}`}
+                aria-label={entry.pieces !== null ? "Pieces" : "Grams"}
+                value={editing.amount}
+                disabled={props.busy}
+                onChange={(e) => edit.onEditAmount(e.target.value)}
+              />
+              <button type="button" data-testid={`shopping-entry-save-${entry.id}`} disabled={props.busy} onClick={edit.onSave}>
+                Save
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              data-testid={`shopping-entry-edit-${entry.id}`}
+              disabled={props.busy}
+              onClick={() => edit.onEdit(entry)}
+            >
+              Change amount
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid={`shopping-entry-remove-${entry.id}`}
+            disabled={props.busy}
+            onClick={() => edit.onRemove(entry.id)}
+          >
+            Remove
+          </button>
+        </>
+      ) : null}
     </li>
+  );
+}
+
+/** The add form: only selectable products are listed; a product with a piece weight is added by the piece. */
+function AddForm(props: { edit: ShoppingEditProps; busy: boolean }) {
+  const { edit } = props;
+  const chosen = edit.choices.find((c) => c.id === edit.add.productId);
+  const byPiece = chosen?.by_piece === true;
+  return (
+    <div data-testid="shopping-entry-add-form">
+      <select
+        data-testid="shopping-entry-select"
+        aria-label="Product"
+        value={edit.add.productId}
+        disabled={props.busy}
+        onChange={(e) => edit.onSelect(e.target.value)}
+      >
+        <option value="">Choose a product</option>
+        {edit.choices.map((c) => (
+          <option key={c.id} value={c.id}>{`${c.name} (${c.shop})`}</option>
+        ))}
+      </select>
+      <input
+        type="text"
+        inputMode="numeric"
+        data-testid={byPiece ? "shopping-entry-pieces" : "shopping-entry-grams"}
+        aria-label={byPiece ? "Pieces" : "Grams"}
+        value={edit.add.amount}
+        disabled={props.busy}
+        onChange={(e) => edit.onAddAmount(e.target.value)}
+      />
+      <button type="button" data-testid="shopping-entry-add" disabled={props.busy} onClick={edit.onAdd}>
+        Add
+      </button>
+    </div>
+  );
+}
+
+/** A refusal: its code, its reasons and a readable message per reason. The typed values stay. */
+function ErrorNote(props: { error: ShoppingFailure }) {
+  const { error } = props;
+  const texts = refusalTexts(error);
+  if (texts === null) {
+    return (
+      <p role="alert" data-testid="shopping-error" data-code={error.code ?? "unknown"}>
+        {ERROR_TEXT}
+      </p>
+    );
+  }
+  const reasons = error.reasons !== undefined && error.reasons.length > 0 ? error.reasons.join(",") : undefined;
+  return (
+    <div role="alert" data-testid="shopping-error" data-code={error.code ?? "unknown"} data-reasons={reasons}>
+      {texts.map((t) => (
+        <p key={t}>{t}</p>
+      ))}
+    </div>
   );
 }
 
@@ -72,7 +190,7 @@ function NutrientBlock(props: { result: NutrientResult }) {
 }
 
 export function ShoppingPlanView(props: ShoppingPlanViewProps) {
-  const { state } = props;
+  const { state, edit } = props;
   if (state === null) {
     return (
       <section data-testid="shopping-plan-screen">
@@ -86,11 +204,7 @@ export function ShoppingPlanView(props: ShoppingPlanViewProps) {
   return (
     <section data-testid="shopping-plan-screen">
       <h2>Shopping plan</h2>
-      {state.error ? (
-        <p role="alert" data-testid="shopping-error" data-code={state.error.code ?? "unknown"}>
-          {ERROR_TEXT}
-        </p>
-      ) : null}
+      {state.error ? <ErrorNote error={state.error} /> : null}
       {state.known && plan === null ? (
         <p data-testid="shopping-plan-empty">There is no shopping plan yet.</p>
       ) : null}
@@ -118,12 +232,13 @@ export function ShoppingPlanView(props: ShoppingPlanViewProps) {
           <p data-testid="shopping-plan-period" data-starts-on={plan.starts_on} data-ends-on={plan.ends_on}>
             {periodText(plan)}
           </p>
+          {edit ? <AddForm edit={edit} busy={props.busy} /> : null}
           {plan.entries.length === 0 ? (
             <p>The suggested list is empty.</p>
           ) : (
             <ul>
               {plan.entries.map((e) => (
-                <EntryRow key={e.id} entry={e} />
+                <EntryRow key={e.id} entry={e} busy={props.busy} {...(edit ? { edit } : {})} />
               ))}
             </ul>
           )}

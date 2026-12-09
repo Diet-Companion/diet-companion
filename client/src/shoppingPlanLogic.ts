@@ -1,12 +1,14 @@
-// Shopping plan screen state (REQ-018). Pure transitions with the api injected.
+// Shopping plan screen state (REQ-018, REQ-020). Pure transitions with the api injected.
 // The client computes nothing (ADR-027/C-008, ADR-029/C-002): totals, differences, dates and amounts
 // are shown as the server returned them. Only the weekday and month names are looked up for display.
 
-import type { ShoppingApi, ShoppingPlan } from "./shoppingApi";
+import type { EntryAmount, EntryResult, ShoppingApi, ShoppingEditApi, ShoppingEntry, ShoppingPlan } from "./shoppingApi";
 
 export interface ShoppingFailure {
   code: string | null;
   message: string | null;
+  /** The reasons of shopping.entry_invalid, in the order the server sent them. */
+  reasons?: string[];
 }
 
 export interface PlanState {
@@ -87,4 +89,132 @@ export function shortDate(iso: string): string {
 /** The period of a plan from its own dates, never from the device clock (ADR-029/C-002). */
 export function periodText(plan: ShoppingPlan): string {
   return `${shortDate(plan.starts_on)} – ${shortDate(plan.ends_on)}`;
+}
+
+// Editing entries (REQ-018/AC-006 to AC-008, REQ-020/AC-008, AC-013). The plan can be changed at any time;
+// nothing here reads the clock or plan.ended.
+
+export type AmountUnit = "grams" | "pieces";
+
+/** What the Owner typed for a product to add. Kept after a refusal, cleared after a save. */
+export interface AddDraft {
+  productId: string;
+  amount: string;
+}
+
+export const EMPTY_ADD: AddDraft = { productId: "", amount: "" };
+
+/** The amount being changed on one entry. */
+export interface EditDraft {
+  entryId: string;
+  amount: string;
+}
+
+export function unitOf(entry: ShoppingEntry): AmountUnit {
+  return entry.pieces !== null ? "pieces" : "grams";
+}
+
+/** Opens the amount as stored: pieces for an entry counted by the piece, else grams. */
+export function startEdit(entry: ShoppingEntry): EditDraft {
+  const stored = entry.pieces !== null ? entry.pieces : (entry.grams ?? entry.weight_grams);
+  return { entryId: entry.id, amount: String(stored) };
+}
+
+export const REASON_TEXT: Record<string, string> = {
+  subject_missing: "Choose a product.",
+  product_not_found: "That product was not found.",
+  product_not_selectable: "That product cannot be chosen: it was deleted or replaced.",
+  product_already_on_plan: "This product is already on the plan; change its amount instead.",
+  amount_missing: "Enter an amount.",
+  amount_invalid: "The amount must be a whole number of 1 or more.",
+  piece_without_weight: "This product has no piece weight, so it cannot be counted by the piece.",
+};
+
+const REASON_FALLBACK = "The entry was refused. Nothing was changed.";
+
+const CODE_TEXT: Record<string, string> = {
+  "shopping.entry_not_found": "That entry is no longer on the plan. Nothing was changed.",
+  "shopping.plan_not_found": "There is no shopping plan yet. Nothing was changed.",
+};
+
+/** A readable message per reason, or for a known code; null when the error has neither. */
+export function refusalTexts(error: ShoppingFailure): string[] | null {
+  if (error.reasons !== undefined && error.reasons.length > 0) {
+    return error.reasons.map((r) => REASON_TEXT[r] ?? REASON_FALLBACK);
+  }
+  const text = error.code === null ? undefined : CODE_TEXT[error.code];
+  return text === undefined ? null : [text];
+}
+
+function amountFrom(unit: AmountUnit, text: string): { amount: EntryAmount } | { reason: string } {
+  const typed = text.trim();
+  if (typed === "") return { reason: "amount_missing" };
+  const n = Number(typed);
+  if (!Number.isFinite(n)) return { reason: "amount_invalid" };
+  return { amount: unit === "grams" ? { grams: n } : { pieces: n } };
+}
+
+function refused(state: PlanState, reasons: string[]): PlanOutcome {
+  const error: ShoppingFailure = { code: "shopping.entry_invalid", message: null, reasons };
+  return { kind: "state", state: { ...state, confirming: false, error } };
+}
+
+function failureOf(result: Exclude<EntryResult, { kind: "ok" } | { kind: "unauthorized" }>): ShoppingFailure {
+  switch (result.kind) {
+    case "invalid":
+      return { code: "shopping.entry_invalid", message: result.message, reasons: result.reasons };
+    case "entry_not_found":
+      return { code: "shopping.entry_not_found", message: result.message };
+    case "no_plan":
+      return { code: "shopping.plan_not_found", message: result.message };
+    case "failed":
+      return { code: result.code, message: result.message };
+  }
+}
+
+/** The returned plan replaces the shown one. A refusal keeps the plan and names the error. */
+function settle(state: PlanState, result: EntryResult): PlanOutcome {
+  if (result.kind === "unauthorized") return { kind: "unauthorized" };
+  if (result.kind === "ok") return shown(result.plan);
+  return { kind: "state", state: { ...state, confirming: false, error: failureOf(result) } };
+}
+
+function editable(state: PlanState): boolean {
+  return state.known && state.plan !== null;
+}
+
+/** Adds the chosen product with the typed amount (REQ-018/AC-006, REQ-020/AC-008, AC-010, AC-012). */
+export async function addEntry(
+  api: ShoppingEditApi,
+  state: PlanState,
+  draft: AddDraft,
+  unit: AmountUnit,
+): Promise<PlanOutcome> {
+  if (!editable(state)) return { kind: "state", state };
+  const reasons: string[] = [];
+  if (draft.productId === "") reasons.push("subject_missing");
+  const parsed = amountFrom(unit, draft.amount);
+  if ("reason" in parsed) reasons.push(parsed.reason);
+  if (reasons.length > 0 || "reason" in parsed) return refused(state, reasons);
+  return settle(state, await api.addShoppingEntry({ product_id: draft.productId, ...parsed.amount }));
+}
+
+/** Changes the amount of an entry (REQ-018/AC-008). */
+export async function changeEntry(
+  api: ShoppingEditApi,
+  state: PlanState,
+  entryId: string,
+  text: string,
+  unit: AmountUnit,
+): Promise<PlanOutcome> {
+  if (!editable(state)) return { kind: "state", state };
+  const parsed = amountFrom(unit, text);
+  if ("reason" in parsed) return refused(state, [parsed.reason]);
+  return settle(state, await api.changeShoppingEntry(entryId, parsed.amount));
+}
+
+/** Removes an entry at once, with no confirmation (REQ-018/AC-007). */
+export async function removeEntry(api: ShoppingEditApi, state: PlanState, entryId: string): Promise<PlanOutcome> {
+  if (!editable(state)) return { kind: "state", state };
+  return settle(state, await api.removeShoppingEntry(entryId));
 }
