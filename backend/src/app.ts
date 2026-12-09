@@ -21,6 +21,8 @@ import {
   registerProductRoutes,
   type ProductRouteDeps,
 } from "./products.js";
+import { InMemoryShoppingPlanStore, type ShoppingPlanStore } from "./shopping-plan-store.js";
+import { registerShoppingPlanRoutes } from "./shopping.js";
 import { InMemoryTargetStore, type TargetStore } from "./target-store.js";
 import { registerTargetRoutes } from "./targets.js";
 
@@ -49,6 +51,8 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   planStore?: PlanStore;
   /** The daily balance storage seam (IF-001@2.1.0 getDailyBalance, setDailyBalance). Default: an in-memory store. */
   balanceStore?: BalanceStore;
+  /** The weekly shopping plan storage seam (IF-001@2.1.0 getShoppingPlan, startShoppingPlan). Default: an in-memory store. */
+  shoppingPlanStore?: ShoppingPlanStore;
   /**
    * The closing storage seam (IF-001@1.6.0 closeDay, getOpenDays). Default: the plan store, when it is one.
    * Without one, the closing routes are not registered and the sheets show closed_at null.
@@ -137,10 +141,8 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     timeZone,
   });
   // IF-001@2.1.0 getDailyBalance and setDailyBalance (ADR-027/C-007). The balance never reads the journal (A-005).
-  registerBalanceRoutes(app, {
-    balance: options.balanceStore ?? new InMemoryBalanceStore(),
-    isOwner,
-  });
+  const balance = options.balanceStore ?? new InMemoryBalanceStore();
+  registerBalanceRoutes(app, { balance, isOwner });
   // IF-001@1.5.0 day plan and meal log operations share one store (ADR-017).
   const plans = options.planStore ?? new InMemoryPlanStore(randomUUID);
   // IF-001@1.6.0 closeDay and getOpenDays (ADR-020). The sheets read the ranges in force through targets and the
@@ -159,6 +161,18 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   registerPlanRoutes(app, planDeps);
   registerLogRoutes(app, planDeps);
   if (closer) registerCloseRoutes(app, { ...planDeps, closer });
+  // IF-001@2.1.0 getShoppingPlan and startShoppingPlan (ADR-027, ADR-028). The history query reads the log through the plan store.
+  registerShoppingPlanRoutes(app, {
+    shopping: options.shoppingPlanStore ?? new InMemoryShoppingPlanStore(randomUUID),
+    plans,
+    products,
+    dishes,
+    targets,
+    balance,
+    isOwner,
+    clock: options.clock,
+    timeZone,
+  });
 
   return app;
 }
