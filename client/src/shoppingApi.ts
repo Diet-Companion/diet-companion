@@ -1,4 +1,5 @@
-// IF-001@2.1.0 shopping plan operations (REQ-018): getShoppingPlan and startShoppingPlan.
+// IF-001@2.1.0 shopping plan operations (REQ-018, REQ-020): getShoppingPlan, startShoppingPlan,
+// addShoppingEntry, changeShoppingEntry and removeShoppingEntry.
 // Fetch and run id are injected. Types follow architecture/system/interfaces/IF-001/openapi-2.1.0.yaml.
 // The client computes nothing (ADR-027/C-008): every number and date is kept as the server sent it.
 
@@ -54,6 +55,47 @@ export type GetPlanResult = StartPlanResult | { kind: "no_plan" };
 export interface ShoppingApi {
   getShoppingPlan(): Promise<GetPlanResult>;
   startShoppingPlan(): Promise<StartPlanResult>;
+}
+
+/** The amount of an entry: exactly one of grams and pieces, as the Owner typed it. */
+export interface EntryAmount {
+  grams?: number;
+  pieces?: number;
+}
+
+export interface NewEntryRequest extends EntryAmount {
+  product_id: string;
+}
+
+/** The answer to an entry call. invalid is the 400 shopping.entry_invalid with its reasons. */
+export type EntryResult =
+  | { kind: "ok"; plan: ShoppingPlan }
+  | { kind: "unauthorized" }
+  | { kind: "invalid"; reasons: string[]; message: string | null }
+  | { kind: "entry_not_found"; message: string | null }
+  | { kind: "no_plan"; message: string | null }
+  | { kind: "failed"; code: string | null; message: string | null };
+
+/** A product the Owner can choose for the plan (REQ-020/AC-013). */
+export interface ShoppingChoice {
+  id: string;
+  name: string;
+  shop: string;
+  /** True when the product has a piece weight, so its amount is given in pieces. */
+  by_piece: boolean;
+}
+
+export type ChoicesResult =
+  | { kind: "ok"; products: ShoppingChoice[] }
+  | { kind: "unauthorized" }
+  | { kind: "failed"; message: string | null };
+
+export interface ShoppingEditApi {
+  addShoppingEntry(request: NewEntryRequest): Promise<EntryResult>;
+  changeShoppingEntry(id: string, amount: EntryAmount): Promise<EntryResult>;
+  removeShoppingEntry(id: string): Promise<EntryResult>;
+  /** The selectable products only: a soft-deleted or replaced product is left out. */
+  listSelectableProducts(): Promise<ChoicesResult>;
 }
 
 const NUTRIENTS: readonly string[] = ["calories", "protein", "fat"];
@@ -150,10 +192,57 @@ function parsePlan(raw: unknown): ShoppingPlan | null {
   };
 }
 
-export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): ShoppingApi {
-  async function send(method: "GET" | "POST"): Promise<{ status: number; body: unknown } | null> {
+/** A selectable product of listProducts. A deleted or not selectable one is left out (REQ-020/AC-013, R-006). */
+function parseChoice(raw: unknown): ShoppingChoice | null {
+  if (!isRecord(raw)) return null;
+  const { id, name, shop } = raw;
+  if (typeof id !== "string" || typeof name !== "string" || typeof shop !== "string") return null;
+  if (raw.deleted === true || raw.selectable === false) return null;
+  return { id, name, shop, by_piece: raw.counted_by_piece === true || typeof raw.piece_weight === "number" };
+}
+
+type Reply = { status: number; body: unknown } | null;
+
+const ENTRIES = "/shopping/plan/entries";
+
+function codeOf(body: unknown): string | null {
+  return isRecord(body) && typeof body.code === "string" ? body.code : null;
+}
+
+/** Reads the answer of an entry call: the full plan on success, a named refusal otherwise. */
+function entryReply(r: Reply, okStatus: number): EntryResult {
+  if (!r) return { kind: "failed", code: null, message: null };
+  if (r.status === 401) return { kind: "unauthorized" };
+  if (r.status === okStatus) {
+    const plan = parsePlan(r.body);
+    return plan ? { kind: "ok", plan } : { kind: "failed", code: null, message: null };
+  }
+  const code = codeOf(r.body);
+  const message = messageOf(r.body);
+  if (r.status === 400 && code === "shopping.entry_invalid") {
+    const raw = isRecord(r.body) ? r.body.reasons : null;
+    const reasons = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+    return { kind: "invalid", reasons, message };
+  }
+  if (r.status === 404 && code === "shopping.entry_not_found") return { kind: "entry_not_found", message };
+  if (r.status === 404 && code === "shopping.plan_not_found") return { kind: "no_plan", message };
+  return { kind: "failed", code, message };
+}
+
+export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): ShoppingApi & ShoppingEditApi {
+  async function send(
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    path: string,
+    payload?: unknown,
+  ): Promise<Reply> {
     try {
-      const res = await fetchFn("/shopping/plan", { method, headers: { "X-Run-Id": newRunId() } });
+      const headers: Record<string, string> = { "X-Run-Id": newRunId() };
+      const init: RequestInit = { method, headers };
+      if (payload !== undefined) {
+        headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(payload);
+      }
+      const res = await fetchFn(path, init);
       let body: unknown = null;
       try {
         body = await res.json();
@@ -167,11 +256,10 @@ export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): S
   }
 
   function failed(body: unknown): StartPlanResult {
-    const code = isRecord(body) && typeof body.code === "string" ? body.code : null;
-    return { kind: "failed", code, message: messageOf(body) };
+    return { kind: "failed", code: codeOf(body), message: messageOf(body) };
   }
 
-  function read(r: { status: number; body: unknown } | null, okStatus: number): StartPlanResult {
+  function read(r: Reply, okStatus: number): StartPlanResult {
     if (!r) return { kind: "failed", code: null, message: null };
     if (r.status === 401) return { kind: "unauthorized" };
     if (r.status === okStatus) {
@@ -183,7 +271,7 @@ export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): S
 
   return {
     async getShoppingPlan() {
-      const r = await send("GET");
+      const r = await send("GET", "/shopping/plan");
       if (r && r.status === 404 && isRecord(r.body) && r.body.code === "shopping.plan_not_found") {
         return { kind: "no_plan" };
       }
@@ -192,7 +280,32 @@ export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): S
 
     // No body is sent: the server builds the suggestion (ADR-028), the client only shows it.
     async startShoppingPlan() {
-      return read(await send("POST"), 201);
+      return read(await send("POST", "/shopping/plan"), 201);
+    },
+
+    async addShoppingEntry(request) {
+      return entryReply(await send("POST", ENTRIES, request), 201);
+    },
+
+    async changeShoppingEntry(id, amount) {
+      return entryReply(await send("PATCH", `${ENTRIES}/${encodeURIComponent(id)}`, amount), 200);
+    },
+
+    async removeShoppingEntry(id) {
+      return entryReply(await send("DELETE", `${ENTRIES}/${encodeURIComponent(id)}`), 200);
+    },
+
+    async listSelectableProducts() {
+      const r = await send("GET", "/products");
+      if (!r) return { kind: "failed", message: null };
+      if (r.status === 401) return { kind: "unauthorized" };
+      if (r.status !== 200 || !Array.isArray(r.body)) return { kind: "failed", message: messageOf(r.body) };
+      const products: ShoppingChoice[] = [];
+      for (const raw of r.body) {
+        const choice = parseChoice(raw);
+        if (choice) products.push(choice);
+      }
+      return { kind: "ok", products };
     },
   };
 }
