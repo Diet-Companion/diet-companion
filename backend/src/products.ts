@@ -7,6 +7,14 @@ export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 export type ProductSource = "label" | "lookup" | "manual";
 const SOURCES: readonly string[] = ["label", "lookup", "manual"];
 
+/** The six product types of IF-001@2.1.0 (REQ-002/AC-020, AC-022). An empty type is no type at all. */
+export const PRODUCT_TYPES = ["fruits", "vegetable", "meat", "fish", "bread", "other"] as const;
+export type ProductType = (typeof PRODUCT_TYPES)[number];
+
+function isProductType(value: unknown): value is ProductType {
+  return typeof value === "string" && (PRODUCT_TYPES as readonly string[]).includes(value);
+}
+
 /** The five values R-002 requires, in the order IF-001 lists them. */
 const REQUIRED = ["name", "shop", "calories", "protein", "fat"] as const;
 export type RequiredField = (typeof REQUIRED)[number];
@@ -37,6 +45,7 @@ export interface Recognised {
   protein?: number;
   fat?: number;
   brand?: string;
+  type?: ProductType;
   carbohydrate?: number;
   sugars?: number;
   fibre?: number;
@@ -53,6 +62,8 @@ export interface NewProduct {
   protein: number;
   fat: number;
   brand?: string;
+  /** Absent means no type (REQ-002/AC-021). */
+  type?: ProductType;
   source: ProductSource;
   carbohydrate?: number;
   sugars?: number;
@@ -69,7 +80,7 @@ export interface Product extends NewProduct {
 
 /**
  * The nutrient values, defined once (ADR-011/C-002, CMP-002). A change to any of them records a new
- * product (R-004). name, brand, shop, portion_size and portion_calories are edited in place (R-005).
+ * product (R-004). name, brand, shop, type, portion_size and portion_calories are edited in place (R-005).
  */
 export const NUTRIENT_FIELDS = [
   "calories",
@@ -90,6 +101,7 @@ export interface ProductChanges {
   protein?: number;
   fat?: number;
   brand?: string | null;
+  type?: ProductType | null;
   carbohydrate?: number | null;
   sugars?: number | null;
   fibre?: number | null;
@@ -118,6 +130,10 @@ export function mergeProduct(current: Product, changes: ProductChanges): Product
     if (changes.brand === null) delete next.brand;
     else next.brand = changes.brand;
   }
+  if (changes.type !== undefined) {
+    if (changes.type === null) delete next.type;
+    else next.type = changes.type;
+  }
   for (const key of OPTIONAL_NUMBERS) {
     const value = changes[key];
     if (value === undefined) continue;
@@ -127,7 +143,7 @@ export function mergeProduct(current: Product, changes: ProductChanges): Product
   return next;
 }
 
-const EDITABLE_VALUES = ["name", "shop", "brand", "calories", "protein", "fat", ...OPTIONAL_NUMBERS] as const;
+const EDITABLE_VALUES = ["name", "shop", "brand", "type", "calories", "protein", "fat", ...OPTIONAL_NUMBERS] as const;
 
 /** True when no editable value differs. */
 export function isSameValues(a: Product, b: Product): boolean {
@@ -158,8 +174,10 @@ export function isSelectable(state: ProductState): boolean {
   return state.replaced_by === null && state.deleted_at === null;
 }
 
-/** A product as IF-001@1.2.0 returns it: the stored values plus the derived read-only ones. */
-export interface ProductResponse extends Product {
+/** A product as IF-001@2.1.0 returns it: the stored values plus the derived read-only ones. */
+export interface ProductResponse extends Omit<Product, "type"> {
+  /** The product type, null when empty (IF-001@2.1.0). */
+  type: ProductType | null;
   /** mg per 100 g: salt x 400 rounded to 2 decimals, 0 when salt is empty (R-001). Never stored. */
   sodium: number;
   /** True exactly when a piece weight is stored (R-003). Never stored. */
@@ -176,6 +194,7 @@ export interface ProductResponse extends Product {
 export function toProductResponse(product: Product, state: ProductState = SELECTABLE_STATE): ProductResponse {
   return {
     ...product,
+    type: product.type ?? null,
     sodium: Math.round((product.salt ?? 0) * 400 * 100) / 100,
     counted_by_piece: product.piece_weight !== undefined,
     replaced_by: state.replaced_by,
@@ -192,7 +211,10 @@ export class NotSelectableError extends Error {}
 /** Which products listProducts returns (IF-001@1.2.0 state parameter). */
 export type ListState = "selectable" | "deleted";
 
-/** Storage seam. Postgres comes later; the real store enforces R-003 by a unique index too. */
+/**
+ * Storage seam. Postgres comes later; the real store enforces R-003 by a unique index too.
+ * Every write that sets a shop also records the normalised shop in shop_order in the same transaction (ADR-027/C-006).
+ */
 export interface ProductStore {
   /** A selectable product with the same name and shop (R-003 comparison), if any. */
   findSelectable(name: string, shop: string): Promise<Product | undefined>;
@@ -228,14 +250,30 @@ export function normaliseKey(text: string): string {
   return text.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+/** The shop as shown in shop_order: trimmed, repeated spaces collapsed, letter case kept. */
+export function tidyShop(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
 export class InMemoryProductStore implements ProductStore {
   private readonly items: Product[] = [];
   private readonly states = new Map<string, ProductState>();
+  private readonly shops = new Map<string, string>();
 
   constructor(private readonly newId: () => string) {}
 
   private stateOf(id: string): ProductState {
     return this.states.get(id) ?? SELECTABLE_STATE;
+  }
+
+  private recordShop(shop: string): void {
+    const key = normaliseKey(shop);
+    if (!this.shops.has(key)) this.shops.set(key, tidyShop(shop));
+  }
+
+  /** Test seeding only: the shops in the order they were added (shop_order, ADR-027/C-006). */
+  shopOrder(): { shop_key: string; shop: string }[] {
+    return [...this.shops].map(([shop_key, shop]) => ({ shop_key, shop }));
   }
 
   async findSelectable(name: string, shop: string): Promise<Product | undefined> {
@@ -252,6 +290,7 @@ export class InMemoryProductStore implements ProductStore {
     }
     const saved: Product = { ...product, id: this.newId() };
     this.items.push(saved);
+    this.recordShop(saved.shop);
     return saved;
   }
 
@@ -299,6 +338,7 @@ export class InMemoryProductStore implements ProductStore {
     // The product being edited never counts against itself (R-003); its old version is not selectable (AC-013).
     const clash = await this.findSelectable(merged.name, merged.shop);
     if (clash && clash.id !== id) throw new DuplicateProductError("duplicate name and shop");
+    this.recordShop(merged.shop);
     if (!touchesNutrients(current, merged)) {
       this.items[index] = merged;
       return { product: merged, versioned: false, replaced_id: null };
@@ -392,6 +432,13 @@ function sendError(
   });
 }
 
+/** 400 product.type_invalid: the type is not empty and not one of the six (IF-001@2.1.0, REQ-002/AC-022). */
+function typeInvalid(request: FastifyRequest, reply: FastifyReply): FastifyReply {
+  return sendError(request, reply, 400, "product.type_invalid", "The product type is not one of the allowed values.", {
+    allowed: [...PRODUCT_TYPES],
+  });
+}
+
 async function requireOwner(deps: ProductRouteDeps, request: FastifyRequest): Promise<boolean> {
   if (!deps.isOwner) return false;
   try {
@@ -454,6 +501,7 @@ async function validateAndSave(
 
   const product: NewProduct = { name, shop, calories, protein, fat, source };
   if (values.brand !== undefined) product.brand = values.brand;
+  if (values.type !== undefined) product.type = values.type;
   for (const key of OPTIONAL_NUMBERS) {
     const value = values[key];
     if (value !== undefined) product[key] = value;
@@ -527,7 +575,7 @@ type EditRead =
   | { changes: ProductChanges }
   | { status: number; code: string; message: string; extra?: Record<string, unknown> };
 
-/** Reads an editProduct body. Order: request.invalid, product.value_invalid, product.values_missing (IF-001@1.2.0). */
+/** Reads an editProduct body. Order: request.invalid, product.value_invalid, product.type_invalid, product.values_missing (IF-001@2.1.0). */
 function readEdit(input: unknown): EditRead {
   const invalid = (message: string): EditRead => ({ status: 400, code: "request.invalid", message });
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -539,7 +587,7 @@ function readEdit(input: unknown): EditRead {
   if (keys.some((key) => !EDIT_FIELDS.includes(key))) return invalid("A field in the body cannot be edited.");
   for (const key of keys) {
     const value = body[key];
-    if (value === null) continue;
+    if (value === null || key === "type") continue;
     if (TEXT_FIELDS.includes(key) ? typeof value !== "string" : typeof value !== "number") {
       return invalid("A value in the body has the wrong type.");
     }
@@ -551,6 +599,14 @@ function readEdit(input: unknown): EditRead {
       code: "product.value_invalid",
       message: "A numeric value is negative.",
       extra: { invalid: negative },
+    };
+  }
+  if (keys.includes("type") && body.type !== null && !isProductType(body.type)) {
+    return {
+      status: 400,
+      code: "product.type_invalid",
+      message: "The product type is not one of the allowed values.",
+      extra: { allowed: [...PRODUCT_TYPES] },
     };
   }
   const missing = REQUIRED.filter((key) => {
@@ -566,6 +622,7 @@ function readEdit(input: unknown): EditRead {
   if (keys.includes("name")) changes.name = (body.name as string).trim();
   if (keys.includes("shop")) changes.shop = (body.shop as string).trim();
   if (keys.includes("brand")) changes.brand = cleanText(body.brand) ?? null;
+  if (keys.includes("type")) changes.type = body.type as ProductType | null;
   if (keys.includes("calories")) changes.calories = body.calories as number;
   if (keys.includes("protein")) changes.protein = body.protein as number;
   if (keys.includes("fat")) changes.fat = body.fat as number;
@@ -580,7 +637,7 @@ function readEdit(input: unknown): EditRead {
 export function registerProductRoutes(app: FastifyInstance, deps: ProductRouteDeps): void {
   const clock = deps.clock ?? ((): Date => new Date());
 
-  // IF-001@1.1.0 addProductFromLabelPhoto
+  // IF-001@1.1.0 addProductFromLabelPhoto. A label read sets no type (REQ-002/AC-021).
   app.post("/products/label-photo", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return refuseUnauthorised(request, reply);
 
@@ -607,7 +664,7 @@ export function registerProductRoutes(app: FastifyInstance, deps: ProductRouteDe
     return validateAndSave(deps, request, reply, recognised, "label");
   });
 
-  // IF-001@1.1.0 createProduct
+  // IF-001@2.1.0 createProduct
   app.post("/products", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return refuseUnauthorised(request, reply);
 
@@ -620,8 +677,13 @@ export function registerProductRoutes(app: FastifyInstance, deps: ProductRouteDe
     if (invalid.length > 0) {
       return sendError(request, reply, 400, "product.value_invalid", "A numeric value is negative.", { invalid });
     }
+    // Omitted or null saves no type; any other value outside the six is refused (REQ-002/AC-021, AC-022).
+    const type = body.type ?? null;
+    if (type !== null && !isProductType(type)) return typeInvalid(request, reply);
     const source = SOURCES.includes(body.source as string) ? (body.source as ProductSource) : undefined;
-    return validateAndSave(deps, request, reply, toRecognised(body), source);
+    const values = toRecognised(body);
+    if (type !== null) values.type = type;
+    return validateAndSave(deps, request, reply, values, source);
   });
 
   // IF-001@1.2.0 listProducts: selectable by default, soft-deleted with state=deleted (R-004, R-006).
