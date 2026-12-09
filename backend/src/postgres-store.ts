@@ -5,6 +5,8 @@ import {
   isSameValues,
   isSelectable,
   mergeProduct,
+  normaliseKey,
+  tidyShop,
   touchesNutrients,
   type EditOutcome,
   type ListState,
@@ -14,6 +16,7 @@ import {
   type ProductRecord,
   type ProductSource,
   type ProductStore,
+  type ProductType,
 } from "./products.js";
 
 /** The unique index that enforces R-003 (migration 001, rebuilt over selectable rows by migration 004). */
@@ -41,18 +44,19 @@ type ProductRow = {
   portion_size_g: number | null;
   portion_calories: number | null;
   piece_weight_g: number | null;
+  type: ProductType | null;
 };
 
 type RecordRow = ProductRow & { replaced_by: string | null; deleted_at: Date | null };
 
-/** Migration 001 columns, then the optional ones added by migration 003. */
+/** Migration 001 columns, then the optional ones added by migration 003 and the type added by migration 009. */
 const COLUMNS =
-  "id, name, shop, calories, protein, fat, brand, source, carbohydrate, sugars, fibre, salt, portion_size_g, portion_calories, piece_weight_g";
+  "id, name, shop, calories, protein, fat, brand, source, carbohydrate, sugars, fibre, salt, portion_size_g, portion_calories, piece_weight_g, type";
 
 /** The product columns plus the state columns added by migration 004. */
 const RECORD_COLUMNS = `${COLUMNS}, replaced_by, deleted_at`;
 
-const INSERT_SQL = `INSERT INTO products (${COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING ${COLUMNS}`;
+const INSERT_SQL = `INSERT INTO products (${COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING ${COLUMNS}`;
 
 /** Parameters of INSERT_SQL. The nutrient columns are written only here (ADR-010/C-002). */
 function insertValues(id: string, product: NewProduct): unknown[] {
@@ -72,6 +76,7 @@ function insertValues(id: string, product: NewProduct): unknown[] {
     product.portion_size ?? null,
     product.portion_calories ?? null,
     product.piece_weight ?? null,
+    product.type ?? null,
   ];
 }
 
@@ -86,6 +91,7 @@ function toProduct(row: ProductRow): Product {
     source: row.source,
   };
   if (row.brand !== null) product.brand = row.brand;
+  if (row.type !== null) product.type = row.type;
   if (row.carbohydrate !== null) product.carbohydrate = row.carbohydrate;
   if (row.sugars !== null) product.sugars = row.sugars;
   if (row.fibre !== null) product.fibre = row.fibre;
@@ -106,6 +112,14 @@ function isNameShopViolation(error: unknown): boolean {
   return e.code === "23505" && e.constraint === NAME_SHOP_INDEX;
 }
 
+/** Records the normalised shop in shop_order if absent, on the caller's transaction (ADR-027/C-006). Never deletes. */
+async function recordShop(client: pg.PoolClient, shop: string): Promise<void> {
+  await client.query("INSERT INTO shop_order (shop_key, shop) VALUES ($1, $2) ON CONFLICT (shop_key) DO NOTHING", [
+    normaliseKey(shop),
+    tidyShop(shop),
+  ]);
+}
+
 /** ProductStore on PostgreSQL: parameterised SQL, no ORM (ADR-008). */
 export class PostgresProductStore implements ProductStore {
   constructor(
@@ -122,15 +136,23 @@ export class PostgresProductStore implements ProductStore {
     return row ? toProduct(row) : undefined;
   }
 
+  /** One transaction: the product and its shop_order row (ADR-027/C-006). */
   async add(product: NewProduct): Promise<Product> {
+    const client = await this.pool.connect();
     try {
-      const result = await this.pool.query<ProductRow>(INSERT_SQL, insertValues(this.newId(), product));
+      await client.query("BEGIN");
+      const result = await client.query<ProductRow>(INSERT_SQL, insertValues(this.newId(), product));
       const row = result.rows[0];
       if (!row) throw new Error("insert returned no row");
+      await recordShop(client, product.shop);
+      await client.query("COMMIT");
       return toProduct(row);
     } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
       if (isNameShopViolation(error)) throw new DuplicateProductError("duplicate name and shop");
       throw error;
+    } finally {
+      client.release();
     }
   }
 
@@ -175,7 +197,8 @@ export class PostgresProductStore implements ProductStore {
    * One transaction (ADR-010/C-004). The row is locked first, so a concurrent edit waits and then finds it
    * replaced. A nutrient change updates the old row (replaced_by, conditional on selectable) and then inserts
    * the new row, so the partial unique index never sees the pair as selectable together (AC-013). Any other
-   * change updates the editable columns in place (R-005).
+   * change updates the editable columns in place (R-005). The merged shop is recorded in shop_order in the
+   * same transaction (ADR-027/C-006).
    */
   async edit(id: string, changes: ProductChanges): Promise<EditOutcome | undefined> {
     const client = await this.pool.connect();
@@ -205,13 +228,14 @@ export class PostgresProductStore implements ProductStore {
         outcome = { product: toProduct(created), versioned: true, replaced_id: id };
       } else {
         const updated = await client.query<ProductRow>(
-          `UPDATE products SET name = $2, shop = $3, brand = $4, portion_size_g = $5, portion_calories = $6 WHERE id = $1 AND ${SELECTABLE_SQL} RETURNING ${COLUMNS}`,
-          [id, merged.name, merged.shop, merged.brand ?? null, merged.portion_size ?? null, merged.portion_calories ?? null],
+          `UPDATE products SET name = $2, shop = $3, brand = $4, portion_size_g = $5, portion_calories = $6, type = $7 WHERE id = $1 AND ${SELECTABLE_SQL} RETURNING ${COLUMNS}`,
+          [id, merged.name, merged.shop, merged.brand ?? null, merged.portion_size ?? null, merged.portion_calories ?? null, merged.type ?? null],
         );
         const changed = updated.rows[0];
         if (!changed) throw new NotSelectableError("not selectable");
         outcome = { product: toProduct(changed), versioned: false, replaced_id: null };
       }
+      await recordShop(client, merged.shop);
       await client.query("COMMIT");
       return outcome;
     } catch (error) {
