@@ -2,12 +2,22 @@ import type pg from "pg";
 import type {
   NewShoppingEntry,
   NewShoppingPlan,
+  ShoppingAmount,
   ShoppingPlanStore,
   StoredShoppingEntry,
   StoredShoppingPlan,
 } from "./shopping-plan-store.js";
 
 const ENTRY_COLUMNS = "id, position, product_id, grams, pieces, mark, alternative_entry_id";
+
+/**
+ * The one repository function that takes a product off the plan (ADR-027/C-003). A versioned editProduct and
+ * deleteProduct both call it on their own transaction, so the product change and the removal commit or roll back
+ * together. It deletes plan_entries rows only; product rows are never deleted (ADR-010/C-002).
+ */
+export async function removePlanEntriesOfProduct(client: pg.PoolClient, productId: string): Promise<void> {
+  await client.query("DELETE FROM plan_entries WHERE product_id = $1::text", [productId]);
+}
 
 /** ShoppingPlanStore on PostgreSQL: parameterised SQL, no ORM (ADR-008). One weekly_plan row at most (ADR-027/C-001). */
 export class PostgresShoppingPlanStore implements ShoppingPlanStore {
@@ -71,5 +81,47 @@ export class PostgresShoppingPlanStore implements ShoppingPlanStore {
     } finally {
       client.release();
     }
+  }
+
+  /** Locks the plan row, then inserts after the last position. Undefined when no plan exists. */
+  async addEntry(entry: NewShoppingEntry): Promise<StoredShoppingPlan | undefined> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query<{ id: string }>("SELECT id FROM weekly_plan FOR UPDATE");
+      const planId = locked.rows[0]?.id;
+      if (planId === undefined) {
+        await client.query("ROLLBACK");
+        return undefined;
+      }
+      await client.query(
+        `INSERT INTO plan_entries (id, plan_id, position, product_id, grams, pieces)
+         SELECT $1::text, $2::text, COALESCE(MAX(position) + 1, 0), $3::text, $4::integer, $5::integer
+         FROM plan_entries WHERE plan_id = $2::text`,
+        [this.newId(), planId, entry.product_id, entry.grams, entry.pieces],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+    return this.read();
+  }
+
+  /** Sets grams and pieces only, so the mark and the alternative pointer stay as they were. */
+  async changeEntry(entryId: string, amount: ShoppingAmount): Promise<StoredShoppingPlan | undefined> {
+    const result = await this.pool.query(
+      "UPDATE plan_entries SET grams = $2::integer, pieces = $3::integer WHERE id = $1::text",
+      [entryId, amount.grams, amount.pieces],
+    );
+    return result.rowCount === 1 ? this.read() : undefined;
+  }
+
+  /** An alternative that named the entry has its pointer cleared by the foreign key (ON DELETE SET NULL). */
+  async removeEntry(entryId: string): Promise<StoredShoppingPlan | undefined> {
+    const result = await this.pool.query("DELETE FROM plan_entries WHERE id = $1::text", [entryId]);
+    return result.rowCount === 1 ? this.read() : undefined;
   }
 }
