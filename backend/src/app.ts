@@ -22,6 +22,7 @@ import {
   registerProductRoutes,
   type ProductRouteDeps,
 } from "./products.js";
+import type { ShopOrderRow } from "./shopping-list.js";
 import { InMemoryShoppingPlanStore, type ShoppingPlanStore } from "./shopping-plan-store.js";
 import { registerShoppingPlanRoutes } from "./shopping.js";
 import { InMemoryTargetStore, type TargetStore } from "./target-store.js";
@@ -54,6 +55,11 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   balanceStore?: BalanceStore;
   /** The weekly shopping plan storage seam (IF-001@2.1.0 shopping plan operations). Default: an in-memory store. */
   shoppingPlanStore?: ShoppingPlanStore;
+  /**
+   * The shops in the order they were added, oldest first (shop_order, ADR-027/C-006), read by getShoppingList.
+   * Default: the in-memory product store's own record; with another store and no seam, no shop is known as new.
+   */
+  shopOrder?: () => Promise<ShopOrderRow[]>;
   /**
    * The closing storage seam (IF-001@1.6.0 closeDay, getOpenDays). Default: the plan store, when it is one.
    * Without one, the closing routes are not registered and the sheets show closed_at null.
@@ -119,6 +125,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     baseProducts instanceof InMemoryProductStore && shoppingPlanStore instanceof InMemoryShoppingPlanStore
       ? new PlanTrackingProductStore(baseProducts, (id) => shoppingPlanStore.removeEntriesOfProduct(id))
       : baseProducts;
+  const shopOrder =
+    options.shopOrder ??
+    (baseProducts instanceof InMemoryProductStore ? async (): Promise<ShopOrderRow[]> => baseProducts.shopOrder() : undefined);
   const isOwner: ProductRouteDeps["isOwner"] = auth ? (request) => auth.isOwner(request) : options.isOwner;
   registerProductRoutes(app, {
     store: products,
@@ -180,6 +189,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     isOwner,
     clock: options.clock,
     timeZone,
+    shopOrder,
   });
 
   return app;
