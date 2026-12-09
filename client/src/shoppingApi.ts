@@ -1,5 +1,6 @@
-// IF-001@2.1.0 shopping plan operations (REQ-018, REQ-020): getShoppingPlan, startShoppingPlan,
-// addShoppingEntry, changeShoppingEntry, removeShoppingEntry, pairShoppingEntries and unpairShoppingEntries.
+// IF-001@2.1.0 shopping plan operations (REQ-018, REQ-019, REQ-020): getShoppingPlan, startShoppingPlan,
+// addShoppingEntry, changeShoppingEntry, removeShoppingEntry, pairShoppingEntries, unpairShoppingEntries,
+// markShoppingEntry, unmarkShoppingEntry and getShoppingList.
 // Fetch and run id are injected. Types follow architecture/system/interfaces/IF-001/openapi-2.1.0.yaml.
 // The client computes nothing (ADR-027/C-008): every number and date is kept as the server sent it.
 
@@ -22,6 +23,12 @@ export interface ShoppingAlternative {
   shop: string;
 }
 
+/** The mark the Owner sets (REQ-020/AC-003, AC-004). */
+export type MarkStatus = "bought" | "cancelled";
+
+/** The status of an entry as the server returned it (R-028, ADR-029). */
+export type EntryStatus = "unmarked" | MarkStatus;
+
 export interface ShoppingEntry {
   id: string;
   product: ShoppingProduct;
@@ -30,6 +37,10 @@ export interface ShoppingEntry {
   pieces: number | null;
   /** Grams, or pieces times the piece weight, computed by the server (REQ-018/AC-005, AC-030). */
   weight_grams: number;
+  /** The stored mark, or null. Absent means unknown, so no undo is offered. */
+  mark?: MarkStatus | null;
+  /** The status as returned; never derived on the client (ADR-029/C-002). */
+  status?: EntryStatus;
   /** The partner of a pair, or null. Absent is read as null. */
   alternative?: ShoppingAlternative | null;
   /** False for the entry of a pair that does not count towards the targets (REQ-018/AC-014). Absent is read as true. */
@@ -125,6 +136,39 @@ export interface ShoppingPairApi {
   unpairShoppingEntries(entryId: string): Promise<PairResult>;
 }
 
+/** Marking entries (REQ-020/AC-003 to AC-006). Each call returns the full plan, which replaces the shown one. */
+export interface ShoppingMarkApi {
+  markShoppingEntry(entryId: string, status: MarkStatus): Promise<EntryResult>;
+  unmarkShoppingEntry(entryId: string): Promise<EntryResult>;
+}
+
+/** One shop group of the list, in the position the server gave it. */
+export interface ShoppingListGroup {
+  shop: string;
+  position: number;
+  items: ShoppingEntry[];
+}
+
+/** The shopping list: groups and items in their final order (REQ-019, ADR-027/C-006). */
+export interface ShoppingList {
+  plan_id: string;
+  starts_on: string;
+  ends_on: string;
+  ended: boolean;
+  groups: ShoppingListGroup[];
+}
+
+/** no_plan is the 404 shopping.plan_not_found. */
+export type ListResult =
+  | { kind: "ok"; list: ShoppingList }
+  | { kind: "unauthorized" }
+  | { kind: "no_plan" }
+  | { kind: "failed"; code: string | null; message: string | null };
+
+export interface ShoppingListApi {
+  getShoppingList(): Promise<ListResult>;
+}
+
 const NUTRIENTS: readonly string[] = ["calories", "protein", "fat"];
 const STATUSES: readonly string[] = ["green", "yellow", "red", "no_range"];
 
@@ -148,10 +192,19 @@ function parseAlternative(raw: unknown): ShoppingAlternative | null {
   return { entry_id: entryId, product_id: productId, name, shop };
 }
 
+function markOf(x: unknown): MarkStatus | null {
+  return x === "bought" || x === "cancelled" ? x : null;
+}
+
+function statusOf(x: unknown): EntryStatus | undefined {
+  return x === "unmarked" || x === "bought" || x === "cancelled" ? x : undefined;
+}
+
 function parseEntry(raw: unknown): ShoppingEntry | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.weight_grams !== "number") return null;
   const product = parseProduct(raw.product);
   if (!product) return null;
+  const status = statusOf(raw.status);
   return {
     id: raw.id,
     product,
@@ -160,6 +213,9 @@ function parseEntry(raw: unknown): ShoppingEntry | null {
     weight_grams: raw.weight_grams,
     alternative: parseAlternative(raw.alternative),
     counts_towards_targets: raw.counts_towards_targets !== false,
+    // mark and status are kept exactly as returned; absent stays absent.
+    ...("mark" in raw ? { mark: markOf(raw.mark) } : {}),
+    ...(status !== undefined ? { status } : {}),
   };
 }
 
@@ -230,6 +286,22 @@ function parsePlan(raw: unknown): ShoppingPlan | null {
   };
 }
 
+function parseGroup(raw: unknown): ShoppingListGroup | null {
+  if (!isRecord(raw) || typeof raw.shop !== "string" || typeof raw.position !== "number") return null;
+  const items = parseList(raw.items, parseEntry);
+  return items ? { shop: raw.shop, position: raw.position, items } : null;
+}
+
+/** The list as returned: groups and items keep the order the server gave (ADR-027/C-006). */
+function parseShoppingList(raw: unknown): ShoppingList | null {
+  if (!isRecord(raw)) return null;
+  const { plan_id: planId, starts_on: startsOn, ends_on: endsOn, ended } = raw;
+  if (typeof planId !== "string" || typeof startsOn !== "string" || typeof endsOn !== "string") return null;
+  if (typeof ended !== "boolean") return null;
+  const groups = parseList(raw.groups, parseGroup);
+  return groups ? { plan_id: planId, starts_on: startsOn, ends_on: endsOn, ended, groups } : null;
+}
+
 /** A selectable product of listProducts. A deleted or not selectable one is left out (REQ-020/AC-013, R-006). */
 function parseChoice(raw: unknown): ShoppingChoice | null {
   if (!isRecord(raw)) return null;
@@ -282,7 +354,7 @@ function pairReply(r: Reply): PairResult {
 export function createShoppingApi(
   fetchFn: FetchLike,
   newRunId: () => string,
-): ShoppingApi & ShoppingEditApi & ShoppingPairApi {
+): ShoppingApi & ShoppingEditApi & ShoppingPairApi & ShoppingMarkApi & ShoppingListApi {
   async function send(
     method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
     path: string,
@@ -356,6 +428,28 @@ export function createShoppingApi(
 
     async unpairShoppingEntries(entryId) {
       return pairReply(await send("DELETE", `${ENTRIES}/${encodeURIComponent(entryId)}/alternative`));
+    },
+
+    // The server derives the status (ADR-029); the client sends the mark and shows the returned plan.
+    async markShoppingEntry(entryId, status) {
+      const path = `${ENTRIES}/${encodeURIComponent(entryId)}/mark`;
+      return entryReply(await send("PUT", path, { status }), 200);
+    },
+
+    async unmarkShoppingEntry(entryId) {
+      return entryReply(await send("DELETE", `${ENTRIES}/${encodeURIComponent(entryId)}/mark`), 200);
+    },
+
+    async getShoppingList() {
+      const r = await send("GET", "/shopping/list");
+      if (!r) return { kind: "failed", code: null, message: null };
+      if (r.status === 401) return { kind: "unauthorized" };
+      if (r.status === 404 && codeOf(r.body) === "shopping.plan_not_found") return { kind: "no_plan" };
+      if (r.status === 200) {
+        const list = parseShoppingList(r.body);
+        return list ? { kind: "ok", list } : { kind: "failed", code: null, message: null };
+      }
+      return { kind: "failed", code: codeOf(r.body), message: messageOf(r.body) };
     },
 
     async listSelectableProducts() {
