@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
+import { ShoppingListScreen } from "./ShoppingListScreen";
 import { ShoppingPlanView } from "./ShoppingPlanView";
-import type { ShoppingApi, ShoppingChoice, ShoppingEditApi, ShoppingPairApi } from "./shoppingApi";
+import type {
+  ShoppingApi,
+  ShoppingChoice,
+  ShoppingEditApi,
+  ShoppingListApi,
+  ShoppingMarkApi,
+  ShoppingPairApi,
+} from "./shoppingApi";
+import { markEntry, unmarkEntry } from "./shoppingMarkLogic";
 import {
   EMPTY_ADD,
   addEntry,
@@ -21,9 +30,25 @@ import {
 } from "./shoppingPlanLogic";
 
 export interface ShoppingPlanScreenProps {
-  api: ShoppingApi & ShoppingEditApi & ShoppingPairApi;
+  /** The mark and list calls are optional: without them the screen offers no marks and no list. */
+  api: ShoppingApi & ShoppingEditApi & ShoppingPairApi & Partial<ShoppingMarkApi & ShoppingListApi>;
   onUnauthorized: () => void;
   onBack: () => void;
+}
+
+function marksOf(api: ShoppingPlanScreenProps["api"]): ShoppingMarkApi | null {
+  const mark = api.markShoppingEntry;
+  const unmark = api.unmarkShoppingEntry;
+  if (!mark || !unmark) return null;
+  return {
+    markShoppingEntry: (id, status) => mark.call(api, id, status),
+    unmarkShoppingEntry: (id) => unmark.call(api, id),
+  };
+}
+
+function listOf(api: ShoppingPlanScreenProps["api"]): ShoppingListApi | null {
+  const list = api.getShoppingList;
+  return list ? { getShoppingList: () => list.call(api) } : null;
 }
 
 // Reads the plan each time it opens, so the period, today and every amount come from the server.
@@ -37,6 +62,8 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
   const [editing, setEditing] = useState<EditDraft | null>(null);
   // The partner picked in the selector of each entry (entry id to partner entry id).
   const [partners, setPartners] = useState<Record<string, string>>({});
+  // True while the shopping list screen is open on top of the plan screen.
+  const [listOpen, setListOpen] = useState(false);
 
   async function run(pending: Promise<PlanOutcome>, onSaved?: () => void) {
     setBusy(true);
@@ -63,6 +90,21 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
 
   const entries = state?.plan?.entries ?? [];
   const chosen = choices.find((c) => c.id === add.productId);
+  const markApi = marksOf(api);
+  const listApi = listOf(api);
+
+  if (listOpen && listApi) {
+    return (
+      <ShoppingListScreen
+        api={listApi}
+        onUnauthorized={onUnauthorized}
+        onBack={() => {
+          setListOpen(false);
+          void run(loadPlan(api));
+        }}
+      />
+    );
+  }
 
   return (
     <ShoppingPlanView
@@ -79,6 +121,19 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
         if (!busy) void run(loadPlan(api));
       }}
       onBack={props.onBack}
+      {...(listApi ? { onOpenList: () => setListOpen(true) } : {})}
+      {...(markApi
+        ? {
+            marks: {
+              onMark: (entryId, status) => {
+                if (state && !busy) void run(markEntry(markApi, state, entryId, status));
+              },
+              onUnmark: (entryId) => {
+                if (state && !busy) void run(unmarkEntry(markApi, state, entryId));
+              },
+            },
+          }
+        : {})}
       pair={{
         chosen: partners,
         onChoose: (entryId, partnerId) => setPartners((p) => ({ ...p, [entryId]: partnerId })),

@@ -1,6 +1,7 @@
 import { MEAL_LABELS } from "./balanceApi";
 import type { NutrientResult } from "./planApi";
 import type { ShoppingChoice, ShoppingEntry } from "./shoppingApi";
+import { MarkControls, StatusNote, type ShoppingMarkProps } from "./ShoppingMarkControls";
 import {
   periodText,
   refusalTexts,
@@ -17,6 +18,7 @@ const LABELS: Record<NutrientResult["nutrient"], string> = {
 };
 
 export const ERROR_TEXT = "The shopping plan could not be read or started. Nothing was changed.";
+export const ENDED_TEXT = "This plan has ended. Its marks stay as they were.";
 
 /** Entry editing: the drafts the Owner typed and the handlers (REQ-018/AC-006 to AC-008). */
 export interface ShoppingEditProps {
@@ -51,8 +53,12 @@ export interface ShoppingPlanViewProps {
   onCancel: () => void;
   onRetry: () => void;
   onBack: () => void;
+  /** Opens the shopping list screen (REQ-019). */
+  onOpenList?: () => void;
   edit?: ShoppingEditProps;
   pair?: ShoppingPairProps;
+  /** Mark and undo handlers (REQ-020/AC-003 to AC-006). */
+  marks?: ShoppingMarkProps;
 }
 
 /** The pair controls of one entry: the selector and button when unpaired, the unpair button when paired. */
@@ -103,9 +109,10 @@ function EntryRow(props: {
   entries: ShoppingEntry[];
   edit?: ShoppingEditProps;
   pair?: ShoppingPairProps;
+  marks?: ShoppingMarkProps;
   busy: boolean;
 }) {
-  const { entry, edit, pair } = props;
+  const { entry, edit, pair, marks } = props;
   const p = entry.product;
   const alt = entry.alternative ?? null;
   const draft = edit?.editing ?? null;
@@ -118,6 +125,7 @@ function EntryRow(props: {
       {entry.pieces !== null ? (
         <p data-testid={`shopping-entry-pieces-${entry.id}`}>{`${entry.pieces} pieces`}</p>
       ) : null}
+      <StatusNote entry={entry} testId={`shopping-entry-status-${entry.id}`} />
       {alt ? (
         <p data-testid={`shopping-entry-alt-${entry.id}`} data-entry-id={alt.entry_id}>
           {`alternative to ${alt.name} (${alt.shop})`}
@@ -126,6 +134,7 @@ function EntryRow(props: {
       {entry.counts_towards_targets === false ? (
         <p data-testid={`shopping-entry-not-counted-${entry.id}`}>Not counted in the totals</p>
       ) : null}
+      {marks ? <MarkControls entry={entry} marks={marks} busy={props.busy} /> : null}
       {pair ? <PairControls entry={entry} entries={props.entries} pair={pair} busy={props.busy} /> : null}
       {edit ? (
         <>
@@ -259,7 +268,7 @@ function NutrientBlock(props: { result: NutrientResult }) {
 }
 
 export function ShoppingPlanView(props: ShoppingPlanViewProps) {
-  const { state, edit, pair } = props;
+  const { state, edit, pair, marks } = props;
   if (state === null) {
     return (
       <section data-testid="shopping-plan-screen">
@@ -301,6 +310,12 @@ export function ShoppingPlanView(props: ShoppingPlanViewProps) {
           <p data-testid="shopping-plan-period" data-starts-on={plan.starts_on} data-ends-on={plan.ends_on}>
             {periodText(plan)}
           </p>
+          {plan.ended ? <p data-testid="shopping-plan-ended">{ENDED_TEXT}</p> : null}
+          {props.onOpenList ? (
+            <button type="button" data-testid="shopping-plan-open-list" onClick={props.onOpenList}>
+              Shopping list
+            </button>
+          ) : null}
           {edit ? <AddForm edit={edit} busy={props.busy} /> : null}
           {plan.entries.length === 0 ? (
             <p>The suggested list is empty.</p>
@@ -314,6 +329,7 @@ export function ShoppingPlanView(props: ShoppingPlanViewProps) {
                   busy={props.busy}
                   {...(edit ? { edit } : {})}
                   {...(pair ? { pair } : {})}
+                  {...(marks ? { marks } : {})}
                 />
               ))}
             </ul>
