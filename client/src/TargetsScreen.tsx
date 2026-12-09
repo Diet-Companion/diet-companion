@@ -1,15 +1,26 @@
 import { useEffect, useState } from "react";
+import { BalanceScreen } from "./BalanceScreen";
+import type { BalanceApi } from "./balanceApi";
 import { TargetsEditView } from "./TargetsEditView";
 import { applyOutcome, loadEdit, sendRange, setEditField, type EditState } from "./targetsEdit";
 import type { Nutrient, TargetsApi } from "./targetsApi";
 
 export interface TargetsScreenProps {
-  api: TargetsApi;
+  /** The balance operations are optional; the daily balance link shows only when the api carries them. */
+  api: TargetsApi & Partial<BalanceApi>;
   onUnauthorized: () => void;
   onBack: () => void;
 }
 
-type Phase = { name: "loading" } | { name: "failed" } | { name: "edit"; state: EditState };
+type Phase =
+  | { name: "loading" }
+  | { name: "failed" }
+  | { name: "edit"; state: EditState }
+  | { name: "balance" };
+
+function hasBalance(api: TargetsApi & Partial<BalanceApi>): api is TargetsApi & BalanceApi {
+  return typeof api.getDailyBalance === "function" && typeof api.setDailyBalance === "function";
+}
 
 // Reads the ranges each time it opens, so as_of and every effective_from come from the server.
 export function TargetsScreen(props: TargetsScreenProps) {
@@ -42,6 +53,9 @@ export function TargetsScreen(props: TargetsScreenProps) {
     void load();
   }, []);
 
+  if (phase.name === "balance" && hasBalance(api)) {
+    return <BalanceScreen api={api} onUnauthorized={onUnauthorized} onBack={() => void load()} />;
+  }
   if (phase.name === "edit") {
     return (
       <TargetsEditView
@@ -51,6 +65,7 @@ export function TargetsScreen(props: TargetsScreenProps) {
         }
         onSave={(n) => void save(n)}
         onBack={props.onBack}
+        onOpenBalance={hasBalance(api) ? () => setPhase({ name: "balance" }) : undefined}
       />
     );
   }

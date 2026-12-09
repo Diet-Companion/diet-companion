@@ -8,6 +8,8 @@ export interface TargetsEditViewProps {
   onChange: (nutrient: Nutrient, which: "min" | "max", value: string) => void;
   onSave: (nutrient: Nutrient) => void;
   onBack: () => void;
+  /** When given, a "Daily balance" button opens the daily balance input (REQ-018/AC-011). */
+  onOpenBalance?: () => void;
 }
 
 // Controlled, so a refused change keeps the fields as typed. One range per nutrient, nothing per day.
@@ -21,6 +23,11 @@ export function TargetsEditView(props: TargetsEditViewProps) {
       <button type="button" data-testid="targets-back" onClick={props.onBack}>
         Back
       </button>
+      {props.onOpenBalance ? (
+        <button type="button" data-testid="targets-open-balance" onClick={props.onOpenBalance}>
+          Daily balance
+        </button>
+      ) : null}
       {NUTRIENTS.map((n) => {
         const error = state.errors[n];
         return (
