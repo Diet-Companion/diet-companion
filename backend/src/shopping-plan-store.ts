@@ -72,6 +72,11 @@ export interface ShoppingPlanStore {
   pairEntries(entryId: string, partnerId: string, partnerAmount: ShoppingAmount): Promise<StoredShoppingPlan | undefined>;
   /** Clears both pointers in one transaction; amounts stay. Undefined when the entry is missing or in no pair. */
   unpairEntries(entryId: string): Promise<StoredShoppingPlan | undefined>;
+  /**
+   * Sets the stored mark of this one entry, or clears it with null (ADR-029/C-001). The only writer of the mark: no
+   * read and no other write sets it. A partner keeps its own mark. Returns the plan, or undefined for an unknown id.
+   */
+  setMark(entryId: string, mark: "bought" | "cancelled" | null): Promise<StoredShoppingPlan | undefined>;
 }
 
 function copyPlan(plan: StoredShoppingPlan): StoredShoppingPlan {
@@ -166,6 +171,13 @@ export class InMemoryShoppingPlanStore implements ShoppingPlanStore {
     for (const stored of this.current.entries) {
       if (stored.id === entryId || stored.id === partnerId) stored.alternative_entry_id = null;
     }
+    return copyPlan(this.current);
+  }
+
+  async setMark(entryId: string, mark: "bought" | "cancelled" | null): Promise<StoredShoppingPlan | undefined> {
+    const entry = this.current?.entries.find((stored) => stored.id === entryId);
+    if (!this.current || !entry) return undefined;
+    entry.mark = mark;
     return copyPlan(this.current);
   }
 

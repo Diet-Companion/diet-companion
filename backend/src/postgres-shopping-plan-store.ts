@@ -198,4 +198,16 @@ export class PostgresShoppingPlanStore implements ShoppingPlanStore {
     });
     return done ? this.read() : undefined;
   }
+
+  /**
+   * Sets or clears the mark of this one entry under the plan row lock (ADR-029/C-001, ADR-027/C-010). The partner's
+   * row is not touched. No row matched: nothing changes and the answer is undefined.
+   */
+  async setMark(entryId: string, mark: "bought" | "cancelled" | null): Promise<StoredShoppingPlan | undefined> {
+    const done = await this.inTransaction(async (client) => {
+      const changed = await client.query("UPDATE plan_entries SET mark = $2::text WHERE id = $1::text", [entryId, mark]);
+      return changed.rowCount === 1;
+    });
+    return done ? this.read() : undefined;
+  }
 }

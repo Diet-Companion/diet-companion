@@ -5,6 +5,7 @@ import { MEALS, type PlanStore } from "./plan-store.js";
 import { isSelectable, toProductResponse, type ProductRecord, type ProductResponse, type ProductStore } from "./products.js";
 import { readHistory } from "./shopping-history.js";
 import { amountOf, amountReasons, readFields, type EntryReason } from "./shopping-entry.js";
+import { buildShoppingList, type ShopOrderRow } from "./shopping-list.js";
 import { sizePartner, weightOf, type PairReason } from "./shopping-pair.js";
 import type {
   NewShoppingEntry,
@@ -33,6 +34,8 @@ export interface ShoppingRouteDeps {
   clock?: () => Date;
   /** The Owner's IANA zone (ADR-016/C-002). */
   timeZone: string;
+  /** The shops in the order they were added, oldest first (shop_order, ADR-027/C-006). Absent: no shop is known as new. */
+  shopOrder?: () => Promise<ShopOrderRow[]>;
 }
 
 /** Weekly targets are 7 times the daily targets (R-015, A-001). */
@@ -47,7 +50,7 @@ interface AlternativeRef {
   shop: string;
 }
 
-/** IF-001@2.1.0 ShoppingEntry. Marks and the week-end status arrive in slice 5 (ADR-029). */
+/** IF-001@2.1.0 ShoppingEntry. `mark` is the stored mark; `status` is derived on every read (ADR-029/C-002). */
 interface ShoppingEntryResponse {
   id: string;
   position: number;
@@ -55,8 +58,8 @@ interface ShoppingEntryResponse {
   grams: number | null;
   pieces: number | null;
   weight_grams: number;
-  mark: null;
-  status: "unmarked";
+  mark: "bought" | "cancelled" | null;
+  status: "unmarked" | "bought" | "cancelled";
   alternative: AlternativeRef | null;
   counts_towards_targets: boolean;
 }
@@ -128,6 +131,7 @@ async function partnerSize(
  * IF-001@2.1.0 ShoppingPlan from the stored plan. Each product is read from its exact row on every call (ADR-027/C-004).
  * The totals are per-100 g value times weight, compared by the one function of ADR-021/C-001 against 7 times the daily
  * range in force today (R-015, A-065). Of a pair, only the entry with the lower position counts (A-064, REQ-018/AC-014).
+ * The status of an entry is its stored mark, else cancelled once today is after ends_on, else unmarked (ADR-029/C-002).
  */
 export async function toShoppingPlanResponse(
   deps: ShoppingRouteDeps,
@@ -136,6 +140,7 @@ export async function toShoppingPlanResponse(
 ): Promise<ShoppingPlanResponse> {
   const ranges = await rangesInForce(deps.targets, today);
   const balance = await deps.balance.read();
+  const ended = today > plan.ends_on;
   const sorted = [...plan.entries].sort((a, b) => a.position - b.position);
   const byId = new Map(sorted.map((stored) => [stored.id, stored]));
   const records = new Map<string, ProductRecord>();
@@ -162,8 +167,8 @@ export async function toShoppingPlanResponse(
       grams: stored.grams,
       pieces: stored.pieces,
       weight_grams: weight,
-      mark: null,
-      status: "unmarked",
+      mark: stored.mark,
+      status: stored.mark ?? (ended ? "cancelled" : "unmarked"),
       alternative:
         partner && partnerRecord
           ? {
@@ -204,7 +209,7 @@ export async function toShoppingPlanResponse(
     starts_on: plan.starts_on,
     ends_on: plan.ends_on,
     today,
-    ended: today > plan.ends_on,
+    ended,
     entries,
     totals,
     meal_targets: mealTargets,
@@ -235,6 +240,17 @@ export function registerShoppingPlanRoutes(app: FastifyInstance, deps: ShoppingR
     const plan = await deps.shopping.read();
     if (!plan) return noPlan(request, reply);
     return answer(reply, 200, plan);
+  });
+
+  // IF-001@2.1.0 getShoppingList (REQ-019, R-025, R-026, ADR-027/C-006): the plan's entries grouped by shop. It only
+  // reads: the plan answer is built the same way as getShoppingPlan, so each entry carries its derived status.
+  app.get("/shopping/list", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const plan = await deps.shopping.read();
+    if (!plan) return noPlan(request, reply);
+    const answered = await toShoppingPlanResponse(deps, plan, todayIn(clock(), deps.timeZone));
+    const shopOrder = deps.shopOrder ? await deps.shopOrder() : [];
+    return reply.code(200).send(buildShoppingList(answered, shopOrder));
   });
 
   // IF-001@2.1.0 startShoppingPlan (ADR-027/C-002, ADR-028/C-001): the suggestion is computed inside the replacing
@@ -329,6 +345,26 @@ export function registerShoppingPlanRoutes(app: FastifyInstance, deps: ShoppingR
   app.delete("/shopping/plan/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const saved = await deps.shopping.removeEntry((request.params as { entryId: string }).entryId);
+    if (!saved) return noEntry(request, reply);
+    return answer(reply, 200, saved);
+  });
+
+  // IF-001@2.1.0 markShoppingEntry (REQ-020/AC-003 to AC-005, R-028, ADR-029/C-001). Sets the mark of this entry only,
+  // also when it has an alternative; a second mark replaces the first. Any status but bought or cancelled is refused,
+  // and the mark can be set after the plan's last day too. Order: body shape, then unknown entry.
+  app.put("/shopping/plan/entries/:entryId/mark", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const status = readFields(request.body, ["status"])?.status;
+    if (status !== "bought" && status !== "cancelled") return badBody(request, reply);
+    const saved = await deps.shopping.setMark((request.params as { entryId: string }).entryId, status);
+    if (!saved) return noEntry(request, reply);
+    return answer(reply, 200, saved);
+  });
+
+  // IF-001@2.1.0 unmarkShoppingEntry (REQ-020/AC-006): the stored mark becomes none. An entry with no mark is unchanged.
+  app.delete("/shopping/plan/entries/:entryId/mark", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const saved = await deps.shopping.setMark((request.params as { entryId: string }).entryId, null);
     if (!saved) return noEntry(request, reply);
     return answer(reply, 200, saved);
   });
