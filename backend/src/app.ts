@@ -12,6 +12,7 @@ import { registerDishRoutes } from "./dishes.js";
 import { InMemoryDishStore } from "./in-memory-dish-store.js";
 import { InMemoryPlanStore } from "./in-memory-plan-store.js";
 import { registerLogRoutes } from "./log.js";
+import { PlanTrackingProductStore } from "./plan-product-store.js";
 import { registerPlanRoutes } from "./plan.js";
 import type { PlanStore } from "./plan-store.js";
 import { registerLookupRoutes } from "./product-lookup.js";
@@ -51,7 +52,7 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   planStore?: PlanStore;
   /** The daily balance storage seam (IF-001@2.1.0 getDailyBalance, setDailyBalance). Default: an in-memory store. */
   balanceStore?: BalanceStore;
-  /** The weekly shopping plan storage seam (IF-001@2.1.0 getShoppingPlan, startShoppingPlan). Default: an in-memory store. */
+  /** The weekly shopping plan storage seam (IF-001@2.1.0 shopping plan operations). Default: an in-memory store. */
   shoppingPlanStore?: ShoppingPlanStore;
   /**
    * The closing storage seam (IF-001@1.6.0 closeDay, getOpenDays). Default: the plan store, when it is one.
@@ -110,7 +111,14 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
 
   // IF-001 product and dish operations. The photo is read in memory only: one file, size limited, never written anywhere.
   void app.register(multipart, { limits: { fileSize: MAX_PHOTO_BYTES, files: 1 } });
-  const products = options.store ?? new InMemoryProductStore(randomUUID);
+  const shoppingPlanStore = options.shoppingPlanStore ?? new InMemoryShoppingPlanStore(randomUUID);
+  // In memory, a nutrient edit and a soft delete take the product off the plan through this wrapper (ADR-027/C-003).
+  // PostgreSQL does the same inside the product transaction, so a real store is used as it is.
+  const baseProducts = options.store ?? new InMemoryProductStore(randomUUID);
+  const products =
+    baseProducts instanceof InMemoryProductStore && shoppingPlanStore instanceof InMemoryShoppingPlanStore
+      ? new PlanTrackingProductStore(baseProducts, (id) => shoppingPlanStore.removeEntriesOfProduct(id))
+      : baseProducts;
   const isOwner: ProductRouteDeps["isOwner"] = auth ? (request) => auth.isOwner(request) : options.isOwner;
   registerProductRoutes(app, {
     store: products,
@@ -161,9 +169,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   registerPlanRoutes(app, planDeps);
   registerLogRoutes(app, planDeps);
   if (closer) registerCloseRoutes(app, { ...planDeps, closer });
-  // IF-001@2.1.0 getShoppingPlan and startShoppingPlan (ADR-027, ADR-028). The history query reads the log through the plan store.
+  // IF-001@2.1.0 shopping plan operations (ADR-027, ADR-028). The history query reads the log through the plan store.
   registerShoppingPlanRoutes(app, {
-    shopping: options.shoppingPlanStore ?? new InMemoryShoppingPlanStore(randomUUID),
+    shopping: shoppingPlanStore,
     plans,
     products,
     dishes,

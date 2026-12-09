@@ -2,8 +2,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { BalanceStore } from "./balance-store.js";
 import type { DishStore } from "./dish-store.js";
 import { MEALS, type PlanStore } from "./plan-store.js";
-import { toProductResponse, type ProductResponse, type ProductStore } from "./products.js";
+import { isSelectable, toProductResponse, type ProductResponse, type ProductStore } from "./products.js";
 import { readHistory } from "./shopping-history.js";
+import { amountOf, amountReasons, readFields, type EntryReason } from "./shopping-entry.js";
 import type { NewShoppingEntry, ShoppingPlanStore, StoredShoppingPlan } from "./shopping-plan-store.js";
 import { suggestShoppingEntries, weekWindow } from "./shopping-suggestion.js";
 import { TARGET_NUTRIENTS, type TargetNutrient, type TargetStore } from "./target-store.js";
@@ -65,9 +66,16 @@ export interface ShoppingPlanResponse {
   meal_targets: MealTarget[];
 }
 
-function sendError(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string): FastifyReply {
+function sendError(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  status: number,
+  code: string,
+  message: string,
+  extra: Record<string, unknown> = {},
+): FastifyReply {
   const runId = request.headers["x-run-id"];
-  return reply.code(status).send({ code, message, ...(typeof runId === "string" ? { run_id: runId } : {}) });
+  return reply.code(status).send({ code, message, ...(typeof runId === "string" ? { run_id: runId } : {}), ...extra });
 }
 
 async function requireOwner(deps: ShoppingRouteDeps, request: FastifyRequest): Promise<boolean> {
@@ -151,13 +159,24 @@ export function registerShoppingPlanRoutes(app: FastifyInstance, deps: ShoppingR
   const clock = deps.clock ?? ((): Date => new Date());
   const unauthorised = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
     sendError(request, reply, 401, "auth.required", "No valid Owner session.");
+  const noPlan = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
+    sendError(request, reply, 404, "shopping.plan_not_found", "No weekly shopping plan exists yet.");
+  const noEntry = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
+    sendError(request, reply, 404, "shopping.entry_not_found", "No entry of the current plan has this id.");
+  const badBody = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
+    sendError(request, reply, 400, "request.invalid", "The body is empty or has a field that is not allowed.");
+  const refused = (request: FastifyRequest, reply: FastifyReply, reasons: EntryReason[]): FastifyReply =>
+    sendError(request, reply, 400, "shopping.entry_invalid", "The entry was refused.", { reasons });
+  // Every write answers with the full plan, as getShoppingPlan does (IF-001@2.1.0).
+  const answer = async (reply: FastifyReply, status: number, plan: StoredShoppingPlan): Promise<FastifyReply> =>
+    reply.code(status).send(await toShoppingPlanResponse(deps, plan, todayIn(clock(), deps.timeZone)));
 
   // IF-001@2.1.0 getShoppingPlan: 404 shopping.plan_not_found until a plan is started. An ended plan is still returned (R-030).
   app.get("/shopping/plan", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const plan = await deps.shopping.read();
-    if (!plan) return sendError(request, reply, 404, "shopping.plan_not_found", "No weekly shopping plan exists yet.");
-    return reply.code(200).send(await toShoppingPlanResponse(deps, plan, todayIn(clock(), deps.timeZone)));
+    if (!plan) return noPlan(request, reply);
+    return answer(reply, 200, plan);
   });
 
   // IF-001@2.1.0 startShoppingPlan (ADR-027/C-002, ADR-028/C-001): the suggestion is computed inside the replacing
@@ -187,6 +206,61 @@ export function registerShoppingPlanRoutes(app: FastifyInstance, deps: ShoppingR
       },
       now,
     );
-    return reply.code(201).send(await toShoppingPlanResponse(deps, saved, today));
+    return answer(reply, 201, saved);
+  });
+
+  // IF-001@2.1.0 addShoppingEntry. The plan can be changed on any day, also after its week ends (REQ-020/AC-008).
+  // Order: body shape, no plan, then every refusal reason together. Nothing is saved on a refusal.
+  app.post("/shopping/plan/entries", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const fields = readFields(request.body, ["product_id", "grams", "pieces"]);
+    if (!fields) return badBody(request, reply);
+    const plan = await deps.shopping.read();
+    if (!plan) return noPlan(request, reply);
+    const reasons: EntryReason[] = [];
+    const productId = fields.product_id;
+    let hasPieceWeight = true;
+    if (typeof productId !== "string" || productId.trim() === "") {
+      reasons.push("subject_missing");
+    } else {
+      const found = await deps.products.get(productId);
+      if (!found) {
+        reasons.push("product_not_found");
+      } else {
+        hasPieceWeight = found.product.piece_weight !== undefined;
+        // REQ-020/AC-013, R-006: a soft-deleted or replaced product cannot be chosen.
+        if (!isSelectable(found.state)) reasons.push("product_not_selectable");
+        else if (plan.entries.some((entry) => entry.product_id === productId)) reasons.push("product_already_on_plan");
+      }
+    }
+    reasons.push(...amountReasons(fields.grams, fields.pieces, hasPieceWeight));
+    if (reasons.length > 0) return refused(request, reply, reasons);
+    const saved = await deps.shopping.addEntry({ product_id: productId as string, ...amountOf(fields) });
+    if (!saved) return noPlan(request, reply);
+    return answer(reply, 201, saved);
+  });
+
+  // IF-001@2.1.0 changeShoppingEntry: a new amount. The mark stays; the alternative resize arrives in slice 4.
+  app.patch("/shopping/plan/entries/:entryId", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const fields = readFields(request.body, ["grams", "pieces"]);
+    if (!fields || Object.keys(fields).length === 0) return badBody(request, reply);
+    const entryId = (request.params as { entryId: string }).entryId;
+    const entry = (await deps.shopping.read())?.entries.find((stored) => stored.id === entryId);
+    if (!entry) return noEntry(request, reply);
+    const found = await deps.products.get(entry.product_id);
+    const reasons = amountReasons(fields.grams, fields.pieces, found ? found.product.piece_weight !== undefined : true);
+    if (reasons.length > 0) return refused(request, reply, reasons);
+    const saved = await deps.shopping.changeEntry(entryId, amountOf(fields));
+    if (!saved) return noEntry(request, reply);
+    return answer(reply, 200, saved);
+  });
+
+  // IF-001@2.1.0 removeShoppingEntry (REQ-018/AC-007).
+  app.delete("/shopping/plan/entries/:entryId", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
+    const saved = await deps.shopping.removeEntry((request.params as { entryId: string }).entryId);
+    if (!saved) return noEntry(request, reply);
+    return answer(reply, 200, saved);
   });
 }

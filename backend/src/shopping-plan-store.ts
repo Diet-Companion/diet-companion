@@ -30,6 +30,12 @@ export interface NewShoppingEntry {
   pieces: number | null;
 }
 
+/** The new amount of an entry: exactly one of grams and pieces. */
+export interface ShoppingAmount {
+  grams: number | null;
+  pieces: number | null;
+}
+
 /** Storage seam for the weekly shopping plan. Only CMP-002 reaches the database (ADR-003/C-002). */
 export interface ShoppingPlanStore {
   /** The one plan with its entries, or undefined when none was started. */
@@ -41,6 +47,12 @@ export interface ShoppingPlanStore {
    * unchanged. `at` is the creation time of the plan.
    */
   replace(plan: NewShoppingPlan, suggest: () => Promise<NewShoppingEntry[]>, at: Date): Promise<StoredShoppingPlan>;
+  /** Adds an entry after the existing ones and returns the plan. Undefined when no plan exists. */
+  addEntry(entry: NewShoppingEntry): Promise<StoredShoppingPlan | undefined>;
+  /** Sets the amount of an entry and keeps its mark. Returns the plan, or undefined when no entry has this id. */
+  changeEntry(entryId: string, amount: ShoppingAmount): Promise<StoredShoppingPlan | undefined>;
+  /** Removes an entry; an alternative that named it no longer does. Returns the plan, or undefined for an unknown id. */
+  removeEntry(entryId: string): Promise<StoredShoppingPlan | undefined>;
 }
 
 function copyPlan(plan: StoredShoppingPlan): StoredShoppingPlan {
@@ -76,5 +88,47 @@ export class InMemoryShoppingPlanStore implements ShoppingPlanStore {
     };
     this.current = saved;
     return copyPlan(saved);
+  }
+
+  async addEntry(entry: NewShoppingEntry): Promise<StoredShoppingPlan | undefined> {
+    if (!this.current) return undefined;
+    const position = this.current.entries.reduce((next, stored) => Math.max(next, stored.position + 1), 0);
+    this.current.entries.push({
+      id: this.newId(),
+      position,
+      product_id: entry.product_id,
+      grams: entry.grams,
+      pieces: entry.pieces,
+      mark: null,
+      alternative_entry_id: null,
+    });
+    return copyPlan(this.current);
+  }
+
+  async changeEntry(entryId: string, amount: ShoppingAmount): Promise<StoredShoppingPlan | undefined> {
+    const entry = this.current?.entries.find((stored) => stored.id === entryId);
+    if (!this.current || !entry) return undefined;
+    entry.grams = amount.grams;
+    entry.pieces = amount.pieces;
+    return copyPlan(this.current);
+  }
+
+  async removeEntry(entryId: string): Promise<StoredShoppingPlan | undefined> {
+    if (!this.current?.entries.some((stored) => stored.id === entryId)) return undefined;
+    this.current.entries = this.current.entries.filter((stored) => stored.id !== entryId);
+    for (const stored of this.current.entries) {
+      if (stored.alternative_entry_id === entryId) stored.alternative_entry_id = null;
+    }
+    return copyPlan(this.current);
+  }
+
+  /** The in-memory form of removePlanEntriesOfProduct: drops every entry of the product (ADR-027/C-003). */
+  async removeEntriesOfProduct(productId: string): Promise<void> {
+    if (!this.current) return;
+    const gone = new Set(this.current.entries.filter((stored) => stored.product_id === productId).map((stored) => stored.id));
+    this.current.entries = this.current.entries.filter((stored) => !gone.has(stored.id));
+    for (const stored of this.current.entries) {
+      if (stored.alternative_entry_id !== null && gone.has(stored.alternative_entry_id)) stored.alternative_entry_id = null;
+    }
   }
 }

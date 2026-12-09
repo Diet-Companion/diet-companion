@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { removePlanEntriesOfProduct } from "./postgres-shopping-plan-store.js";
 import {
   DuplicateProductError,
   NotSelectableError,
@@ -170,12 +171,28 @@ export class PostgresProductStore implements ProductStore {
     return result.rows.map(toRecord);
   }
 
+  /**
+   * One transaction: the soft delete and the removal of the product's plan entries commit together (ADR-027/C-003).
+   * A product that is already deleted or replaced changes nothing.
+   */
   async softDelete(id: string, at: Date): Promise<ProductRecord | undefined> {
-    const result = await this.pool.query<RecordRow>(
-      `UPDATE products SET deleted_at = $2::timestamptz WHERE id = $1 AND ${SELECTABLE_SQL} RETURNING ${RECORD_COLUMNS}`,
-      [id, at],
-    );
-    const row = result.rows[0];
+    const client = await this.pool.connect();
+    let row: RecordRow | undefined;
+    try {
+      await client.query("BEGIN");
+      const result = await client.query<RecordRow>(
+        `UPDATE products SET deleted_at = $2::timestamptz WHERE id = $1 AND ${SELECTABLE_SQL} RETURNING ${RECORD_COLUMNS}`,
+        [id, at],
+      );
+      row = result.rows[0];
+      if (row) await removePlanEntriesOfProduct(client, id);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
     return row ? toRecord(row) : this.unchanged(id);
   }
 
@@ -195,10 +212,10 @@ export class PostgresProductStore implements ProductStore {
 
   /**
    * One transaction (ADR-010/C-004). The row is locked first, so a concurrent edit waits and then finds it
-   * replaced. A nutrient change updates the old row (replaced_by, conditional on selectable) and then inserts
-   * the new row, so the partial unique index never sees the pair as selectable together (AC-013). Any other
-   * change updates the editable columns in place (R-005). The merged shop is recorded in shop_order in the
-   * same transaction (ADR-027/C-006).
+   * replaced. A nutrient change updates the old row (replaced_by, conditional on selectable), removes the old
+   * product's plan entries (ADR-027/C-003) and then inserts the new row, so the partial unique index never sees
+   * the pair as selectable together (AC-013). Any other change updates the editable columns in place (R-005) and
+   * leaves the plan alone. The merged shop is recorded in shop_order in the same transaction (ADR-027/C-006).
    */
   async edit(id: string, changes: ProductChanges): Promise<EditOutcome | undefined> {
     const client = await this.pool.connect();
@@ -222,6 +239,7 @@ export class PostgresProductStore implements ProductStore {
         const newId = this.newId();
         const replaced = await client.query(`UPDATE products SET replaced_by = $2 WHERE id = $1 AND ${SELECTABLE_SQL}`, [id, newId]);
         if (replaced.rowCount !== 1) throw new NotSelectableError("not selectable");
+        await removePlanEntriesOfProduct(client, id);
         const inserted = await client.query<ProductRow>(INSERT_SQL, insertValues(newId, merged));
         const created = inserted.rows[0];
         if (!created) throw new Error("insert returned no row");
