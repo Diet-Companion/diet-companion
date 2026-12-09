@@ -33,6 +33,15 @@ export interface ShoppingEditProps {
   onRemove: (entryId: string) => void;
 }
 
+/** Pairing alternatives: the partner chosen per entry and the handlers (REQ-018/AC-032). */
+export interface ShoppingPairProps {
+  /** The partner entry id chosen in the selector of each entry; missing means none chosen. */
+  chosen: Record<string, string>;
+  onChoose: (entryId: string, partnerId: string) => void;
+  onPair: (entryId: string) => void;
+  onUnpair: (entryId: string) => void;
+}
+
 export interface ShoppingPlanViewProps {
   /** Null while the plan is being read. */
   state: PlanState | null;
@@ -43,11 +52,62 @@ export interface ShoppingPlanViewProps {
   onRetry: () => void;
   onBack: () => void;
   edit?: ShoppingEditProps;
+  pair?: ShoppingPairProps;
 }
 
-function EntryRow(props: { entry: ShoppingEntry; edit?: ShoppingEditProps; busy: boolean }) {
-  const { entry, edit } = props;
+/** The pair controls of one entry: the selector and button when unpaired, the unpair button when paired. */
+function PairControls(props: { entry: ShoppingEntry; entries: ShoppingEntry[]; pair: ShoppingPairProps; busy: boolean }) {
+  const { entry, pair } = props;
+  if (entry.alternative !== undefined && entry.alternative !== null) {
+    return (
+      <button
+        type="button"
+        data-testid={`shopping-entry-unpair-${entry.id}`}
+        disabled={props.busy}
+        onClick={() => pair.onUnpair(entry.id)}
+      >
+        Unpair
+      </button>
+    );
+  }
+  const options = props.entries.filter((e) => e.id !== entry.id && (e.alternative === undefined || e.alternative === null));
+  const chosen = pair.chosen[entry.id] ?? "";
+  return (
+    <>
+      <select
+        data-testid={`shopping-entry-pair-select-${entry.id}`}
+        aria-label="Alternative"
+        value={chosen}
+        disabled={props.busy}
+        onChange={(e) => pair.onChoose(entry.id, e.target.value)}
+      >
+        <option value="">Choose an alternative</option>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>{`${o.product.name} (${o.product.shop})`}</option>
+        ))}
+      </select>
+      <button
+        type="button"
+        data-testid={`shopping-entry-pair-${entry.id}`}
+        disabled={props.busy || chosen === ""}
+        onClick={() => pair.onPair(entry.id)}
+      >
+        Pair
+      </button>
+    </>
+  );
+}
+
+function EntryRow(props: {
+  entry: ShoppingEntry;
+  entries: ShoppingEntry[];
+  edit?: ShoppingEditProps;
+  pair?: ShoppingPairProps;
+  busy: boolean;
+}) {
+  const { entry, edit, pair } = props;
   const p = entry.product;
+  const alt = entry.alternative ?? null;
   const draft = edit?.editing ?? null;
   const editing = draft !== null && draft.entryId === entry.id ? draft : null;
   return (
@@ -58,6 +118,15 @@ function EntryRow(props: { entry: ShoppingEntry; edit?: ShoppingEditProps; busy:
       {entry.pieces !== null ? (
         <p data-testid={`shopping-entry-pieces-${entry.id}`}>{`${entry.pieces} pieces`}</p>
       ) : null}
+      {alt ? (
+        <p data-testid={`shopping-entry-alt-${entry.id}`} data-entry-id={alt.entry_id}>
+          {`alternative to ${alt.name} (${alt.shop})`}
+        </p>
+      ) : null}
+      {entry.counts_towards_targets === false ? (
+        <p data-testid={`shopping-entry-not-counted-${entry.id}`}>Not counted in the totals</p>
+      ) : null}
+      {pair ? <PairControls entry={entry} entries={props.entries} pair={pair} busy={props.busy} /> : null}
       {edit ? (
         <>
           {editing ? (
@@ -190,7 +259,7 @@ function NutrientBlock(props: { result: NutrientResult }) {
 }
 
 export function ShoppingPlanView(props: ShoppingPlanViewProps) {
-  const { state, edit } = props;
+  const { state, edit, pair } = props;
   if (state === null) {
     return (
       <section data-testid="shopping-plan-screen">
@@ -238,7 +307,14 @@ export function ShoppingPlanView(props: ShoppingPlanViewProps) {
           ) : (
             <ul>
               {plan.entries.map((e) => (
-                <EntryRow key={e.id} entry={e} busy={props.busy} {...(edit ? { edit } : {})} />
+                <EntryRow
+                  key={e.id}
+                  entry={e}
+                  entries={plan.entries}
+                  busy={props.busy}
+                  {...(edit ? { edit } : {})}
+                  {...(pair ? { pair } : {})}
+                />
               ))}
             </ul>
           )}

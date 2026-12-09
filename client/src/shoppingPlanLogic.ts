@@ -2,12 +2,21 @@
 // The client computes nothing (ADR-027/C-008, ADR-029/C-002): totals, differences, dates and amounts
 // are shown as the server returned them. Only the weekday and month names are looked up for display.
 
-import type { EntryAmount, EntryResult, ShoppingApi, ShoppingEditApi, ShoppingEntry, ShoppingPlan } from "./shoppingApi";
+import type {
+  EntryAmount,
+  EntryResult,
+  PairResult,
+  ShoppingApi,
+  ShoppingEditApi,
+  ShoppingEntry,
+  ShoppingPairApi,
+  ShoppingPlan,
+} from "./shoppingApi";
 
 export interface ShoppingFailure {
   code: string | null;
   message: string | null;
-  /** The reasons of shopping.entry_invalid, in the order the server sent them. */
+  /** The reasons of shopping.entry_invalid or shopping.pair_invalid, in the order the server sent them. */
   reasons?: string[];
 }
 
@@ -128,6 +137,12 @@ export const REASON_TEXT: Record<string, string> = {
   amount_missing: "Enter an amount.",
   amount_invalid: "The amount must be a whole number of 1 or more.",
   piece_without_weight: "This product has no piece weight, so it cannot be counted by the piece.",
+  // shopping.pair_invalid (IF-001@2.1.0#pairShoppingEntries, unpairShoppingEntries)
+  same_entry: "An entry cannot be its own alternative.",
+  partner_not_found: "The other entry is no longer on the plan.",
+  already_paired: "One of these entries is already paired. Unpair it first.",
+  no_protein: "This product has no protein, so it can't be sized as an alternative.",
+  not_paired: "This entry is not paired with another entry.",
 };
 
 const REASON_FALLBACK = "The entry was refused. Nothing was changed.";
@@ -135,6 +150,7 @@ const REASON_FALLBACK = "The entry was refused. Nothing was changed.";
 const CODE_TEXT: Record<string, string> = {
   "shopping.entry_not_found": "That entry is no longer on the plan. Nothing was changed.",
   "shopping.plan_not_found": "There is no shopping plan yet. Nothing was changed.",
+  "shopping.pair_invalid": "The pairing was refused. Nothing was changed.",
 };
 
 /** A readable message per reason, or for a known code; null when the error has neither. */
@@ -217,4 +233,45 @@ export async function changeEntry(
 export async function removeEntry(api: ShoppingEditApi, state: PlanState, entryId: string): Promise<PlanOutcome> {
   if (!editable(state)) return { kind: "state", state };
   return settle(state, await api.removeShoppingEntry(entryId));
+}
+
+// Alternatives (REQ-018/AC-013, AC-014, AC-032, AC-035). The server sizes the partner and decides which of the
+// two counts; the client sends the two entry ids and shows the plan it gets back (ADR-027/C-008).
+
+/** True when the entry is in a pair. */
+export function isPaired(entry: ShoppingEntry): boolean {
+  return entry.alternative !== undefined && entry.alternative !== null;
+}
+
+/** The entries the Owner can pick as the alternative of one entry: not the entry itself, not an entry already in a pair. */
+export function pairOptions(plan: ShoppingPlan, entryId: string): ShoppingEntry[] {
+  return plan.entries.filter((e) => e.id !== entryId && !isPaired(e));
+}
+
+/** The returned plan replaces the shown one. A refusal keeps the plan and names the code and reasons. */
+function settlePair(state: PlanState, result: PairResult): PlanOutcome {
+  if (result.kind === "unauthorized") return { kind: "unauthorized" };
+  if (result.kind === "ok") return shown(result.plan);
+  const error: ShoppingFailure =
+    result.kind === "pair_invalid"
+      ? { code: "shopping.pair_invalid", message: result.message, reasons: result.reasons }
+      : failureOf(result);
+  return { kind: "state", state: { ...state, confirming: false, error } };
+}
+
+/** Pairs an entry with the chosen other entry. Without a chosen partner nothing is sent. */
+export async function pairEntries(
+  api: ShoppingPairApi,
+  state: PlanState,
+  entryId: string,
+  partnerId: string,
+): Promise<PlanOutcome> {
+  if (!editable(state) || partnerId === "") return { kind: "state", state };
+  return settlePair(state, await api.pairShoppingEntries(entryId, partnerId));
+}
+
+/** Unpairs an entry and its alternative. */
+export async function unpairEntry(api: ShoppingPairApi, state: PlanState, entryId: string): Promise<PlanOutcome> {
+  if (!editable(state)) return { kind: "state", state };
+  return settlePair(state, await api.unpairShoppingEntries(entryId));
 }
