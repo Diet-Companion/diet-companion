@@ -15,6 +15,8 @@ import { LookupScreen } from "./LookupScreen";
 import { createLogApi } from "./logApi";
 import { PlanScreen } from "./PlanScreen";
 import { createPlanApi } from "./planApi";
+import { ShoppingPlanScreen } from "./ShoppingPlanScreen";
+import { createShoppingApi } from "./shoppingApi";
 import { TargetsScreen } from "./TargetsScreen";
 import { TargetsSetupView } from "./TargetsSetupView";
 import { CHECKING, OPEN, gateAfterRanges, gateAfterSave, saveNutrient, setField, withResult, type TargetsGate } from "./targets";
@@ -594,6 +596,10 @@ export function App(props: AppProps = {}) {
     }),
     [props.fetchFn, props.newRunId, api, dishApi, targetsApi],
   );
+  const shoppingApi = useMemo(
+    () => createShoppingApi(props.fetchFn ?? defaultFetch, props.newRunId ?? defaultRunId),
+    [props.fetchFn, props.newRunId],
+  );
   const [screen, setScreen] = useState<Screen>(() => initialScreen(storage));
   // The dish screens sit on top of the product screens; null means the product screens show.
   const [dishScreen, setDishScreen] = useState<DishScreen | null>(null);
@@ -603,6 +609,8 @@ export function App(props: AppProps = {}) {
   const [planOpen, setPlanOpen] = useState(false);
   // The log screen (REQ-014) sits on top of the other screens while it is open.
   const [logOpen, setLogOpen] = useState(false);
+  // The shopping plan screen (REQ-018) sits on top of the other screens while it is open.
+  const [shoppingOpen, setShoppingOpen] = useState(false);
   // The add-by-lookup screen (REQ-004) sits on top of the product screens while it is open.
   const [lookupOpen, setLookupOpen] = useState(false);
   // Until all three target ranges are saved, only the targets setup shows (REQ-009/AC-001).
@@ -818,6 +826,7 @@ export function App(props: AppProps = {}) {
     setTargetsOpen(false);
     setPlanOpen(false);
     setLogOpen(false);
+    setShoppingOpen(false);
     setLookupOpen(false);
     setGate(OPEN);
     setScreen({ name: "login", error: null });
@@ -890,6 +899,17 @@ export function App(props: AppProps = {}) {
             setScreen({ name: "login", error: null });
           }}
         />
+      ) : shoppingOpen ? (
+        <ShoppingPlanScreen
+          api={shoppingApi}
+          onBack={() => setShoppingOpen(false)}
+          onUnauthorized={() => {
+            clearSignedIn(storage);
+            setShoppingOpen(false);
+            setDishScreen(null);
+            setScreen({ name: "login", error: null });
+          }}
+        />
       ) : lookupOpen ? (
         <LookupScreen
           api={api}
@@ -946,7 +966,7 @@ export function App(props: AppProps = {}) {
           onCancelEdit={(product) => setScreen({ name: "product", product, confirmDelete: false })}
         />
       )}
-      {!targetsOpen && !planOpen && !logOpen && !lookupOpen && !dishScreen && screen.name === "add" ? (
+      {!targetsOpen && !planOpen && !logOpen && !shoppingOpen && !lookupOpen && !dishScreen && screen.name === "add" ? (
         <>
           <button type="button" className="big-button" data-testid="open-dishes" onClick={() => void openDishes()}>
             Dishes
@@ -956,6 +976,14 @@ export function App(props: AppProps = {}) {
           </button>
           <button type="button" className="big-button" data-testid="open-log" onClick={() => setLogOpen(true)}>
             Meal log
+          </button>
+          <button
+            type="button"
+            className="big-button"
+            data-testid="open-shopping-plan"
+            onClick={() => setShoppingOpen(true)}
+          >
+            Shopping plan
           </button>
           <button type="button" className="big-button" data-testid="open-targets" onClick={() => setTargetsOpen(true)}>
             Daily targets
