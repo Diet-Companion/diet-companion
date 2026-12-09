@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { createApi, type FetchLike, type MissingField, type NewProduct, type Product, type Recognised } from "./api";
+import {
+  PRODUCT_TYPES,
+  createApi,
+  type FetchLike,
+  type MissingField,
+  type NewProduct,
+  type Product,
+  type Recognised,
+} from "./api";
 import { createDishApi, type Dish, type DishState } from "./dishApi";
 import { DishScreens } from "./DishViews";
 import { LogScreen } from "./LogScreen";
@@ -33,6 +41,7 @@ import {
 import { NO_CHANGES_TEXT, buildPatch, editOutcome, productToValues } from "./edit";
 import {
   MANUAL_FIELDS,
+  TYPE_INVALID_TEXT,
   buildManualProduct,
   buildNewProduct,
   clearSignedIn,
@@ -77,6 +86,9 @@ const MANUAL_LABELS: Record<ManualField, string> = {
   portion_calories: "Portion calories (kcal) (optional)",
   piece_weight: "Average piece weight (g) (optional)",
 };
+
+const TYPE_LABEL = "Type (optional)";
+const NO_TYPE_LABEL = "No type";
 
 const TEXT_FIELDS: readonly ManualField[] = ["name", "shop", "brand"];
 
@@ -149,6 +161,8 @@ function ManualForm(props: {
       const v = data.get(f);
       values[f] = typeof v === "string" ? v : "";
     }
+    const type = data.get("type");
+    values.type = typeof type === "string" ? type : "";
     props.onSubmit(values);
   }
   return (
@@ -179,6 +193,28 @@ function ManualForm(props: {
           ) : null}
         </div>
       ))}
+      <div className="field">
+        <label htmlFor="field-type">{TYPE_LABEL}</label>
+        <select
+          id="field-type"
+          name="type"
+          defaultValue={props.values.type ?? ""}
+          aria-invalid={props.errors.type ? true : undefined}
+          data-testid="product-type"
+        >
+          <option value="">{NO_TYPE_LABEL}</option>
+          {PRODUCT_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+        {props.errors.type ? (
+          <p role="alert" data-testid="product-type-error" data-code={props.errors.type}>
+            {TYPE_INVALID_TEXT}
+          </p>
+        ) : null}
+      </div>
       <button type="submit">{props.submitLabel ?? "Save product"}</button>
       <button type="button" onClick={props.onCancel}>
         Cancel

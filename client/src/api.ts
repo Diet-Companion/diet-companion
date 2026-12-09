@@ -1,6 +1,6 @@
 // IF-001@1.2.0 client. The fetch function and the run-id source are injected (AGENTS.md).
 // Types follow architecture/system/interfaces/IF-001/openapi-1.2.0.json.
-// addProductByLookup follows openapi-1.7.0.json.
+// addProductByLookup follows openapi-1.7.0.json. The optional product type follows openapi-2.1.0.yaml.
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -19,6 +19,10 @@ export const OPTIONAL_NUMBER_FIELDS = [
 export type OptionalNumberField = (typeof OPTIONAL_NUMBER_FIELDS)[number];
 export type OptionalNumbers = Partial<Record<OptionalNumberField, number>>;
 
+/** The product types of IF-001@2.1.0, in shopping-list order. An empty type is also accepted. */
+export const PRODUCT_TYPES = ["fruits", "vegetable", "meat", "fish", "bread", "other"] as const;
+export type ProductType = (typeof PRODUCT_TYPES)[number];
+
 export interface Recognised extends OptionalNumbers {
   name?: string;
   shop?: string;
@@ -35,6 +39,8 @@ export interface NewProduct extends OptionalNumbers {
   protein: number;
   fat: number;
   brand?: string;
+  /** Optional product type; left out when none is chosen (IF-001@2.1.0). */
+  type?: string | null;
   source: "label" | "lookup" | "manual";
 }
 
@@ -50,10 +56,18 @@ export interface Product extends NewProduct {
   selectable?: boolean;
 }
 
+/** The answer 400 product.type_invalid: the type is not one of the allowed values (IF-001@2.1.0). */
+export interface TypeInvalid {
+  kind: "type_invalid";
+  allowed: string[];
+  message: string | null;
+}
+
 export type ProductResult =
   | { kind: "saved"; product: Product }
   | { kind: "values_missing"; missing: MissingField[]; recognised: Recognised }
   | { kind: "value_invalid"; invalid: string[]; message: string | null }
+  | TypeInvalid
   | { kind: "duplicate"; message: string | null }
   | { kind: "unauthorized" }
   | { kind: "failed"; message: string | null };
@@ -88,6 +102,8 @@ export interface ProductUpdate extends Partial<Record<OptionalNumberField, numbe
   calories?: number;
   protein?: number;
   fat?: number;
+  /** The product type; null clears it (IF-001@2.1.0). */
+  type?: string | null;
 }
 
 /** The answer to editProduct. versioned is true when a new product was recorded (201). */
@@ -95,6 +111,7 @@ export type EditResult =
   | { kind: "ok"; product: Product; versioned: boolean }
   | { kind: "values_missing"; missing: MissingField[] }
   | { kind: "value_invalid"; invalid: string[]; message: string | null }
+  | TypeInvalid
   | { kind: "duplicate"; message: string | null }
   | { kind: "not_selectable"; message: string | null }
   | { kind: "not_found" }
@@ -145,6 +162,11 @@ function messageOf(body: unknown): string | null {
     return body.message;
   }
   return null;
+}
+
+function typeInvalidOf(body: Record<string, unknown>): TypeInvalid {
+  const allowed = Array.isArray(body.allowed) ? body.allowed.filter((x): x is string => typeof x === "string") : [];
+  return { kind: "type_invalid", allowed, message: messageOf(body) };
 }
 
 function num(x: unknown): number | undefined {
@@ -202,6 +224,7 @@ function parseProduct(raw: unknown): Product | null {
   }
   const product: Product = { id, name, shop, calories, protein, fat, source };
   if (typeof raw.brand === "string") product.brand = raw.brand;
+  if (typeof raw.type === "string" || raw.type === null) product.type = raw.type;
   copyOptionals(raw, product);
   const sodium = num(raw.sodium);
   if (sodium !== undefined) product.sodium = sodium;
@@ -219,6 +242,9 @@ async function productResult(res: Response): Promise<ProductResult> {
   }
   if (res.status === 401) return { kind: "unauthorized" };
   if (res.status === 409) return { kind: "duplicate", message: messageOf(body) };
+  if (res.status === 400 && isRecord(body) && body.code === "product.type_invalid") {
+    return typeInvalidOf(body);
+  }
   if (res.status === 400 && isRecord(body) && body.code === "product.value_invalid") {
     const invalid = Array.isArray(body.invalid)
       ? body.invalid.filter((x): x is string => typeof x === "string")
@@ -301,6 +327,9 @@ async function editResult(res: Response): Promise<EditResult> {
   if (res.status === 409 && isRecord(body)) {
     if (body.code === "product.duplicate_name_shop") return { kind: "duplicate", message: messageOf(body) };
     if (body.code === "product.not_selectable") return { kind: "not_selectable", message: messageOf(body) };
+  }
+  if (res.status === 400 && isRecord(body) && body.code === "product.type_invalid") {
+    return typeInvalidOf(body);
   }
   if (res.status === 400 && isRecord(body) && body.code === "product.value_invalid") {
     const invalid = Array.isArray(body.invalid)

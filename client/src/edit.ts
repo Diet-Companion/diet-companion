@@ -7,6 +7,7 @@ import {
   MANUAL_FAILED_TEXT,
   NUMBER_ERROR,
   TEXT_ERROR,
+  TYPE_INVALID_CODE,
   parseDecimal,
   type ChangeOutcome,
   type ManualErrors,
@@ -28,6 +29,7 @@ export function formatNumber(n: number): string {
 }
 
 // The form values for a product: its own values, numbers with a comma decimal, empty where unset.
+// The type select starts at the product's current type, or at the empty choice.
 export function productToValues(p: Product): ManualValues {
   const values: ManualValues = {
     name: p.name,
@@ -36,6 +38,7 @@ export function productToValues(p: Product): ManualValues {
     calories: formatNumber(p.calories),
     protein: formatNumber(p.protein),
     fat: formatNumber(p.fat),
+    type: p.type ?? "",
   };
   for (const f of OPTIONAL_NUMBER_FIELDS) {
     const v = p[f];
@@ -57,6 +60,8 @@ export function buildPatch(original: Product, values: ManualValues): PatchResult
   }
   const brand = (values.brand ?? "").trim();
   if (brand !== (original.brand ?? "")) patch.brand = brand === "" ? null : brand;
+  const type = (values.type ?? "").trim();
+  if (type !== (original.type ?? "")) patch.type = type === "" ? null : type;
   for (const f of ["calories", "protein", "fat"] as const) {
     const raw = (values[f] ?? "").trim();
     if (raw === "") {
@@ -87,6 +92,7 @@ function isManualField(x: string): x is ManualField {
 }
 
 // What follows editProduct. The form stays filled on a refusal that the Owner can fix.
+// A type-only edit is applied in place by the server (200, versioned false), so it gets the plain saved notice.
 export function editOutcome(result: EditResult, values: ManualValues, original: Product): ChangeOutcome {
   const keep = (errors: ManualErrors, notice: string | null): ChangeOutcome => ({
     kind: "screen",
@@ -113,6 +119,8 @@ export function editOutcome(result: EditResult, values: ManualValues, original: 
       for (const f of result.invalid) if (isManualField(f)) errors[f] = NUMBER_ERROR;
       return keep(errors, Object.keys(errors).length > 0 ? null : (result.message ?? MANUAL_FAILED_TEXT));
     }
+    case "type_invalid":
+      return keep({ type: TYPE_INVALID_CODE }, null);
     case "duplicate":
       return keep({}, EDIT_DUPLICATE_TEXT);
     case "not_selectable":

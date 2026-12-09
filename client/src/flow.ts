@@ -31,8 +31,14 @@ export const MANUAL_FIELDS = [
   "piece_weight",
 ] as const;
 export type ManualField = (typeof MANUAL_FIELDS)[number];
-export type ManualValues = Partial<Record<ManualField, string>>;
-export type ManualErrors = Partial<Record<ManualField, string>>;
+// The product type is a select, not a text field: it sits beside the fields and "" means no type.
+export type ManualValues = Partial<Record<ManualField, string>> & { type?: string };
+// errors.type holds the code of a refused type (product.type_invalid).
+export type ManualErrors = Partial<Record<ManualField, string>> & { type?: string };
+
+/** The IF-001@2.1.0 error code for a type that is not allowed. */
+export const TYPE_INVALID_CODE = "product.type_invalid";
+export const TYPE_INVALID_TEXT = "That type is not accepted. Choose one from the list or leave it empty.";
 
 export type CatalogView = ProductState;
 
@@ -105,6 +111,8 @@ export function screenAfterProduct(result: ProductResult): Screen {
       return { name: "duplicate", message: result.message };
     case "value_invalid":
       return { name: "failed", message: result.message };
+    case "type_invalid":
+      return { name: "failed", message: result.message ?? TYPE_INVALID_TEXT };
     case "unauthorized":
       return { name: "login", error: null };
     case "failed":
@@ -174,12 +182,13 @@ export type ManualBuildResult =
   | { ok: false; errors: ManualErrors };
 
 // The hand-entry form: required name, shop, calories, protein and fat; optional rest left out when empty.
-// The server's answer still decides (REQ-002, R-002).
+// The type is sent only when one is chosen (REQ-002/AC-021). The server's answer still decides (REQ-002, R-002).
 export function buildManualProduct(values: ManualValues): ManualBuildResult {
   const errors: ManualErrors = {};
   const name = (values.name ?? "").trim();
   const shop = (values.shop ?? "").trim();
   const brand = (values.brand ?? "").trim();
+  const type = (values.type ?? "").trim();
   if (name === "") errors.name = TEXT_ERROR;
   if (shop === "") errors.shop = TEXT_ERROR;
 
@@ -210,6 +219,7 @@ export function buildManualProduct(values: ManualValues): ManualBuildResult {
   }
   const product: NewProduct = { name, shop, calories, protein, fat, source: "manual" };
   if (brand !== "") product.brand = brand;
+  if (type !== "") product.type = type;
   for (const f of OPTIONAL_NUMBER_FIELDS) {
     const n = optional[f];
     if (n !== undefined) product[f] = n;
@@ -242,6 +252,8 @@ export function screenAfterManual(result: ProductResult, values: ManualValues): 
       for (const f of result.invalid) if (isManualField(f)) errors[f] = NUMBER_ERROR;
       return keep(errors, null);
     }
+    case "type_invalid":
+      return keep({ type: TYPE_INVALID_CODE }, null);
     case "duplicate":
       return keep({}, MANUAL_DUPLICATE_TEXT);
     case "unauthorized":

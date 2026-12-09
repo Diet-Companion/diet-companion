@@ -13,7 +13,7 @@ import {
   type ProductResult,
   type Recognised,
 } from "./api";
-import { NUMBER_ERROR, TEXT_ERROR, parseDecimal } from "./flow";
+import { NUMBER_ERROR, TEXT_ERROR, TYPE_INVALID_CODE, parseDecimal } from "./flow";
 
 export type LookupApi = Pick<Api, "addProductByLookup" | "createProduct">;
 
@@ -90,6 +90,7 @@ export function stateAfterLookup(result: LookupResult, typedName: string): Looku
 export type LookupBuild = { ok: true; product: NewProduct } | { ok: false; errors: LookupErrors };
 
 // The found values plus the typed ones, shop 'любой', source lookup. Nothing is built until every typed value is valid.
+// The lookup flow sends no product type.
 export function buildLookupProduct(state: MissingState, values: LookupValues): LookupBuild {
   const errors: LookupErrors = {};
   const numbers: Partial<Record<LookupField, number>> = {};
@@ -149,6 +150,8 @@ export function stateAfterCreate(result: ProductResult, state: MissingState, val
       for (const f of result.invalid) if (isLookupField(f)) errors[f] = NUMBER_ERROR;
       return keep(errors, { code: "product.value_invalid", message: result.message });
     }
+    case "type_invalid":
+      return keep({}, { code: TYPE_INVALID_CODE, message: result.message });
     case "failed":
       return keep({}, { code: LOOKUP_FAILED_CODE, message: result.message });
   }
