@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ShoppingPlanView } from "./ShoppingPlanView";
-import type { ShoppingApi, ShoppingChoice, ShoppingEditApi } from "./shoppingApi";
+import type { ShoppingApi, ShoppingChoice, ShoppingEditApi, ShoppingPairApi } from "./shoppingApi";
 import {
   EMPTY_ADD,
   addEntry,
@@ -8,10 +8,12 @@ import {
   changeEntry,
   confirmStart,
   loadPlan,
+  pairEntries,
   pressStart,
   removeEntry,
   startEdit,
   unitOf,
+  unpairEntry,
   type AddDraft,
   type EditDraft,
   type PlanOutcome,
@@ -19,7 +21,7 @@ import {
 } from "./shoppingPlanLogic";
 
 export interface ShoppingPlanScreenProps {
-  api: ShoppingApi & ShoppingEditApi;
+  api: ShoppingApi & ShoppingEditApi & ShoppingPairApi;
   onUnauthorized: () => void;
   onBack: () => void;
 }
@@ -33,6 +35,8 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
   // What the Owner typed stays after a refusal and clears after a save.
   const [add, setAdd] = useState<AddDraft>(EMPTY_ADD);
   const [editing, setEditing] = useState<EditDraft | null>(null);
+  // The partner picked in the selector of each entry (entry id to partner entry id).
+  const [partners, setPartners] = useState<Record<string, string>>({});
 
   async function run(pending: Promise<PlanOutcome>, onSaved?: () => void) {
     setBusy(true);
@@ -75,6 +79,19 @@ export function ShoppingPlanScreen(props: ShoppingPlanScreenProps) {
         if (!busy) void run(loadPlan(api));
       }}
       onBack={props.onBack}
+      pair={{
+        chosen: partners,
+        onChoose: (entryId, partnerId) => setPartners((p) => ({ ...p, [entryId]: partnerId })),
+        onPair: (entryId) => {
+          const partnerId = partners[entryId] ?? "";
+          if (!state || busy || partnerId === "") return;
+          void run(pairEntries(api, state, entryId, partnerId), () => setPartners({}));
+        },
+        onUnpair: (entryId) => {
+          if (!state || busy) return;
+          void run(unpairEntry(api, state, entryId), () => setPartners({}));
+        },
+      }}
       edit={{
         choices,
         add,

@@ -1,5 +1,5 @@
 // IF-001@2.1.0 shopping plan operations (REQ-018, REQ-020): getShoppingPlan, startShoppingPlan,
-// addShoppingEntry, changeShoppingEntry and removeShoppingEntry.
+// addShoppingEntry, changeShoppingEntry, removeShoppingEntry, pairShoppingEntries and unpairShoppingEntries.
 // Fetch and run id are injected. Types follow architecture/system/interfaces/IF-001/openapi-2.1.0.yaml.
 // The client computes nothing (ADR-027/C-008): every number and date is kept as the server sent it.
 
@@ -14,6 +14,14 @@ export interface ShoppingProduct {
   type: string | null;
 }
 
+/** The other entry of a pair of alternatives (REQ-018/AC-032, R-024). */
+export interface ShoppingAlternative {
+  entry_id: string;
+  product_id: string;
+  name: string;
+  shop: string;
+}
+
 export interface ShoppingEntry {
   id: string;
   product: ShoppingProduct;
@@ -22,6 +30,10 @@ export interface ShoppingEntry {
   pieces: number | null;
   /** Grams, or pieces times the piece weight, computed by the server (REQ-018/AC-005, AC-030). */
   weight_grams: number;
+  /** The partner of a pair, or null. Absent is read as null. */
+  alternative?: ShoppingAlternative | null;
+  /** False for the entry of a pair that does not count towards the targets (REQ-018/AC-014). Absent is read as true. */
+  counts_towards_targets?: boolean;
 }
 
 export interface MealTarget {
@@ -76,6 +88,15 @@ export type EntryResult =
   | { kind: "no_plan"; message: string | null }
   | { kind: "failed"; code: string | null; message: string | null };
 
+/** The answer to a pair or unpair call. pair_invalid is the 400 shopping.pair_invalid with its reasons. */
+export type PairResult =
+  | { kind: "ok"; plan: ShoppingPlan }
+  | { kind: "unauthorized" }
+  | { kind: "pair_invalid"; reasons: string[]; message: string | null }
+  | { kind: "entry_not_found"; message: string | null }
+  | { kind: "no_plan"; message: string | null }
+  | { kind: "failed"; code: string | null; message: string | null };
+
 /** A product the Owner can choose for the plan (REQ-020/AC-013). */
 export interface ShoppingChoice {
   id: string;
@@ -98,6 +119,12 @@ export interface ShoppingEditApi {
   listSelectableProducts(): Promise<ChoicesResult>;
 }
 
+/** Pairing two entries as alternatives (REQ-018/AC-032). Each call returns the full plan. */
+export interface ShoppingPairApi {
+  pairShoppingEntries(entryId: string, alternativeEntryId: string): Promise<PairResult>;
+  unpairShoppingEntries(entryId: string): Promise<PairResult>;
+}
+
 const NUTRIENTS: readonly string[] = ["calories", "protein", "fat"];
 const STATUSES: readonly string[] = ["green", "yellow", "red", "no_range"];
 
@@ -112,6 +139,15 @@ function amountOf(x: unknown): number | null {
   return typeof x === "number" ? x : null;
 }
 
+/** The alternative of an entry. Missing or malformed is read as no alternative. */
+function parseAlternative(raw: unknown): ShoppingAlternative | null {
+  if (!isRecord(raw)) return null;
+  const { entry_id: entryId, product_id: productId, name, shop } = raw;
+  if (typeof entryId !== "string" || typeof productId !== "string") return null;
+  if (typeof name !== "string" || typeof shop !== "string") return null;
+  return { entry_id: entryId, product_id: productId, name, shop };
+}
+
 function parseEntry(raw: unknown): ShoppingEntry | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.weight_grams !== "number") return null;
   const product = parseProduct(raw.product);
@@ -122,6 +158,8 @@ function parseEntry(raw: unknown): ShoppingEntry | null {
     grams: amountOf(raw.grams),
     pieces: amountOf(raw.pieces),
     weight_grams: raw.weight_grams,
+    alternative: parseAlternative(raw.alternative),
+    counts_towards_targets: raw.counts_towards_targets !== false,
   };
 }
 
@@ -229,9 +267,24 @@ function entryReply(r: Reply, okStatus: number): EntryResult {
   return { kind: "failed", code, message };
 }
 
-export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): ShoppingApi & ShoppingEditApi {
+/** Reads the answer of a pair or unpair call: the full plan, the 400 shopping.pair_invalid with reasons, or a 404. */
+function pairReply(r: Reply): PairResult {
+  if (r && r.status === 400 && codeOf(r.body) === "shopping.pair_invalid") {
+    const raw = isRecord(r.body) ? r.body.reasons : null;
+    const reasons = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+    return { kind: "pair_invalid", reasons, message: messageOf(r.body) };
+  }
+  const base = entryReply(r, 200);
+  if (base.kind === "invalid") return { kind: "failed", code: "shopping.entry_invalid", message: base.message };
+  return base;
+}
+
+export function createShoppingApi(
+  fetchFn: FetchLike,
+  newRunId: () => string,
+): ShoppingApi & ShoppingEditApi & ShoppingPairApi {
   async function send(
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
     path: string,
     payload?: unknown,
   ): Promise<Reply> {
@@ -293,6 +346,16 @@ export function createShoppingApi(fetchFn: FetchLike, newRunId: () => string): S
 
     async removeShoppingEntry(id) {
       return entryReply(await send("DELETE", `${ENTRIES}/${encodeURIComponent(id)}`), 200);
+    },
+
+    // The server sizes the partner (ADR-027/C-008); the client sends only the two entry ids.
+    async pairShoppingEntries(entryId, alternativeEntryId) {
+      const path = `${ENTRIES}/${encodeURIComponent(entryId)}/alternative`;
+      return pairReply(await send("PUT", path, { alternative_entry_id: alternativeEntryId }));
+    },
+
+    async unpairShoppingEntries(entryId) {
+      return pairReply(await send("DELETE", `${ENTRIES}/${encodeURIComponent(entryId)}/alternative`));
     },
 
     async listSelectableProducts() {
