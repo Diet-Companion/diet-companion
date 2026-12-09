@@ -1,7 +1,9 @@
 // IF-001@1.4.0 target operations (REQ-009): getTargetRanges and setTargetRange. Fetch and run id are injected.
 // Types follow architecture/system/interfaces/IF-001/openapi-1.4.0.json.
+// createTargetsApi also carries the IF-001@2.1.0 daily balance operations (balanceApi.ts).
 
 import type { FetchLike } from "./api";
+import { createBalanceApi, type BalanceApi } from "./balanceApi";
 
 export const NUTRIENTS = ["calories", "protein", "fat"] as const;
 export type Nutrient = (typeof NUTRIENTS)[number];
@@ -134,8 +136,8 @@ async function setResult(res: Response): Promise<SetRangeResult> {
   return { kind: "failed", message: messageOf(body) };
 }
 
-export function createTargetsApi(fetchFn: FetchLike, newRunId: () => string): TargetsApi {
-  return {
+export function createTargetsApi(fetchFn: FetchLike, newRunId: () => string): TargetsApi & BalanceApi {
+  const targets: TargetsApi = {
     async getTargetRanges() {
       try {
         const res = await fetchFn("/target-ranges", { method: "GET", headers: { "X-Run-Id": newRunId() } });
@@ -158,4 +160,5 @@ export function createTargetsApi(fetchFn: FetchLike, newRunId: () => string): Ta
       }
     },
   };
+  return { ...targets, ...createBalanceApi(fetchFn, newRunId) };
 }
