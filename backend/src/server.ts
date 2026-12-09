@@ -4,6 +4,7 @@ import { createAnthropicLabelProvider, createAnthropicLookupProvider } from "@di
 import pg from "pg";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
+import { PostgresBalanceStore } from "./postgres-balance-store.js";
 import { PostgresDishStore } from "./postgres-dish-store.js";
 import { PostgresPlanStore } from "./postgres-plan-store.js";
 import { PostgresProductStore } from "./postgres-store.js";
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
     dishStore: new PostgresDishStore(pool, randomUUID),
     targetStore: new PostgresTargetStore(pool),
     planStore: new PostgresPlanStore(pool, randomUUID),
+    balanceStore: new PostgresBalanceStore(pool),
     timeZone,
     auth: {
       sessions: new PostgresSessionStore(pool),

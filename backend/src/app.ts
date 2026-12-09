@@ -3,6 +3,8 @@ import multipart from "@fastify/multipart";
 import type { ProductLookupProvider } from "@diet-companion/label-reader";
 import { randomUUID } from "node:crypto";
 import { createAuth, type AuthDeps } from "./auth/auth.js";
+import { registerBalanceRoutes } from "./balance.js";
+import { InMemoryBalanceStore, type BalanceStore } from "./balance-store.js";
 import { registerCloseRoutes } from "./close.js";
 import { isDayCloser, type DayCloser } from "./day-close.js";
 import type { DishStore } from "./dish-store.js";
@@ -45,6 +47,8 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   targetStore?: TargetStore;
   /** The day plan and log storage seam (IF-001@1.5.0 plan and log routes). Default: an in-memory store. */
   planStore?: PlanStore;
+  /** The daily balance storage seam (IF-001@2.1.0 getDailyBalance, setDailyBalance). Default: an in-memory store. */
+  balanceStore?: BalanceStore;
   /**
    * The closing storage seam (IF-001@1.6.0 closeDay, getOpenDays). Default: the plan store, when it is one.
    * Without one, the closing routes are not registered and the sheets show closed_at null.
@@ -131,6 +135,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     isOwner,
     clock: options.clock,
     timeZone,
+  });
+  // IF-001@2.1.0 getDailyBalance and setDailyBalance (ADR-027/C-007). The balance never reads the journal (A-005).
+  registerBalanceRoutes(app, {
+    balance: options.balanceStore ?? new InMemoryBalanceStore(),
+    isOwner,
   });
   // IF-001@1.5.0 day plan and meal log operations share one store (ADR-017).
   const plans = options.planStore ?? new InMemoryPlanStore(randomUUID);
