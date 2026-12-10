@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { createAnthropicLabelProvider, createAnthropicLookupProvider } from "@diet-companion/label-reader";
+import {
+  createAnthropicCompleter,
+  createAnthropicLabelProvider,
+  createAnthropicLookupProvider,
+} from "@diet-companion/label-reader";
 import pg from "pg";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
@@ -45,6 +49,15 @@ async function main(): Promise<void> {
         log: (message: string) => console.log(message),
       })
     : undefined;
+  // The complete() seam for Suggest tomorrow (ADR-030/C-011) uses the same key and model setting. Only run id and
+  // outcome codes are logged.
+  const completeProvider = providerKey
+    ? createAnthropicCompleter({
+        apiKey: providerKey,
+        model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
+        log: (message: string) => console.log(message),
+      })
+    : undefined;
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
@@ -71,6 +84,8 @@ async function main(): Promise<void> {
     labelProvider,
     // Likewise lookupProvider is unset: a lookup answers 502 lookup.unavailable.
     lookupProvider,
+    // Likewise completeProvider is unset: a suggestion gives suggestion.unavailable.
+    completeProvider,
   });
 
   // The built client sits next to the backend: <root>/backend/dist/server.js and <root>/client/dist.

@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import multipart from "@fastify/multipart";
-import type { ProductLookupProvider } from "@diet-companion/label-reader";
+import type { CompleteProvider, ProductLookupProvider } from "@diet-companion/label-reader";
 import { randomUUID } from "node:crypto";
 import { createAuth, type AuthDeps } from "./auth/auth.js";
 import { registerBalanceRoutes } from "./balance.js";
@@ -47,6 +47,11 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   auth?: AuthDeps;
   /** The lookup seam (IF-001@1.7.0 addProductByLookup, ADR-022). Absent: a lookup answers 502 lookup.unavailable. */
   lookupProvider?: ProductLookupProvider;
+  /**
+   * The complete() seam (ADR-030/C-011) that Suggest tomorrow will use. Absent: a suggestion answers
+   * suggestion.unavailable. Not read by any route yet; the suggestTomorrow endpoint arrives with slice 4.
+   */
+  completeProvider?: CompleteProvider;
   /** The dish storage seam (IF-001@1.3.0 dish routes). Default: an in-memory store. */
   dishStore?: DishStore;
   /** The target range storage seam (IF-001@1.4.0). Default: an in-memory store. */
