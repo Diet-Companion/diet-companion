@@ -13,7 +13,7 @@ import {
   sendError,
   type PlanRouteDeps,
 } from "./plan.js";
-import { DayClosedError, MEALS, type Meal, type PlanTx } from "./plan-store.js";
+import { DayClosedError, MEALS, fillableMeals, replaceableEntries, type Meal, type PlanTx } from "./plan-store.js";
 import type { PlanningNotesStore } from "./planning-notes-store.js";
 import { isSelectable } from "./products.js";
 import type { ShoppingPlanStore } from "./shopping-plan-store.js";
@@ -35,7 +35,7 @@ class NoUsableItem extends Error {}
 /**
  * Adds the entries of one answer item to a meal and gives how many it added. An item that fails a check adds nothing and
  * is never an error (ADR-031/C-002). A dish goes through the shared function of ADR-025/C-004; a dish it refuses is
- * dropped, and it refuses before it writes anything (ADR-031/C-004).
+ * dropped, and it refuses before it writes anything (ADR-031/C-004). `tx` adds tracked entries (ADR-032/C-002).
  */
 async function addItem(deps: SuggestionRouteDeps, meal: Meal, item: AnswerItem, tx: PlanTx): Promise<number> {
   if (item.kind === "dish") {
@@ -63,14 +63,26 @@ async function addItem(deps: SuggestionRouteDeps, meal: Meal, item: AnswerItem, 
   return 1;
 }
 
-/** Inside the day lock: reads the meals again and fills each one that holds no entries (ADR-031/C-006, slice 4). */
+/**
+ * Inside the day lock: reads the fillable meals again and fills each one (ADR-031/C-005, C-006). For a meal that gets
+ * a usable item, the new tracked rows go in at the next positions and the meal's unedited suggested rows are deleted.
+ * Owner entries and edited suggested entries are never touched. A meal with no usable item keeps what it holds.
+ */
 async function applyAnswer(deps: SuggestionRouteDeps, answer: AnswerMeal[], tx: PlanTx): Promise<number> {
+  const tracked: PlanTx = { ...tx, add: tx.addSuggested };
   let added = 0;
   for (const meal of MEALS) {
-    if ((await tx.list(meal)).length > 0) continue;
+    const entries = await tx.list(meal);
+    const flags = await tx.suggestions(meal);
+    if (!fillableMeals(entries, flags).includes(meal)) continue;
+    let mealAdded = 0;
     for (const part of answer.filter((m) => m.meal === meal)) {
-      for (const item of part.items) added += await addItem(deps, meal, item, tx);
+      for (const item of part.items) mealAdded += await addItem(deps, meal, item, tracked);
     }
+    if (mealAdded > 0) {
+      for (const old of replaceableEntries(entries, flags)) await tx.remove(old.id);
+    }
+    added += mealAdded;
   }
   return added;
 }
@@ -103,11 +115,10 @@ export function registerSuggestionRoutes(app: FastifyInstance, deps: SuggestionR
     const unusable = (): FastifyReply =>
       sendError(request, reply, 502, "suggestion.unusable", "The suggestion could not be used. The plan is unchanged.");
 
-    // The day guard (ADR-017/C-004), then the meals that can be filled: in this slice, meals with no entries.
+    // The day guard (ADR-017/C-004), then the meals that can be filled: no entries, or an unedited suggested entry.
     const day = await deps.plans.read(tomorrow);
     if (day.closed) return closed();
-    const taken = new Set<string>(day.entries.map((entry) => entry.meal));
-    if (MEALS.every((meal) => taken.has(meal))) {
+    if (fillableMeals(day.entries, day.suggested).length === 0) {
       const plan = await buildDaySheet(deps, tomorrow, today);
       return reply.code(200).send({ plan, applied: false, nothing_bought_used: false });
     }
