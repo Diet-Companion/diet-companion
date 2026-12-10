@@ -27,6 +27,7 @@ import {
 import type { ShopOrderRow } from "./shopping-list.js";
 import { InMemoryShoppingPlanStore, type ShoppingPlanStore } from "./shopping-plan-store.js";
 import { registerShoppingPlanRoutes } from "./shopping.js";
+import { registerSuggestionRoutes } from "./suggestion.js";
 import { InMemoryTargetStore, type TargetStore } from "./target-store.js";
 import { registerTargetRoutes } from "./targets.js";
 
@@ -48,8 +49,8 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   /** The lookup seam (IF-001@1.7.0 addProductByLookup, ADR-022). Absent: a lookup answers 502 lookup.unavailable. */
   lookupProvider?: ProductLookupProvider;
   /**
-   * The complete() seam (ADR-030/C-011) that Suggest tomorrow will use. Absent: a suggestion answers
-   * suggestion.unavailable. Not read by any route yet; the suggestTomorrow endpoint arrives with slice 4.
+   * The complete() seam (ADR-030/C-011) that suggestTomorrow uses (IF-001@2.2.0). Absent: a suggestion answers
+   * 502 suggestion.unavailable.
    */
   completeProvider?: CompleteProvider;
   /** The dish storage seam (IF-001@1.3.0 dish routes). Default: an in-memory store. */
@@ -190,6 +191,14 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   registerPlanRoutes(app, planDeps);
   registerLogRoutes(app, planDeps);
   if (closer) registerCloseRoutes(app, { ...planDeps, closer });
+  // IF-001@2.2.0 suggestTomorrow (REQ-024, ADR-030, ADR-031): one complete() call, then the answer is applied to tomorrow's plan.
+  registerSuggestionRoutes(app, {
+    ...planDeps,
+    shopping: shoppingPlanStore,
+    notes,
+    completer: options.completeProvider,
+    log: (message) => app.log.info(message),
+  });
   // IF-001@2.1.0 shopping plan operations (ADR-027, ADR-028). The history query reads the log through the plan store.
   registerShoppingPlanRoutes(app, {
     shopping: shoppingPlanStore,
