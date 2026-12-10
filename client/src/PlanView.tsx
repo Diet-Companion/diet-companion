@@ -23,6 +23,10 @@ export interface PlanViewProps {
   /** Dish pick (REQ-013/AC-009): choose a dish for a meal, then add its products. */
   onDishSelect?: (date: string, meal: Meal, dishId: string) => void;
   onDishAdd?: (date: string, meal: Meal) => void;
+  /** Suggest tomorrow (REQ-024): offered on the next day only. */
+  onSuggest?: () => void;
+  /** True while a suggestion request is pending. */
+  waiting?: boolean;
 }
 
 function subjectText(s: PlanSubject): string {
@@ -56,10 +60,12 @@ type RowProps = { date: string; entry: PlanEntry; edit: string | undefined } & P
 
 function EntryRow(props: RowProps) {
   const { entry } = props;
+  const suggested = entry.suggested === true ? "true" : "false";
+  const edited = entry.edited === true ? "true" : "false";
   // An entry saved as a whole dish before IF-001 2.0.0: the dish name and Remove, no amount (REQ-013/AC-017).
   if (entry.dish !== null && entry.product === null) {
     return (
-      <li data-testid={`plan-entry-row-${entry.id}`} data-kind="dish">
+      <li data-testid={`plan-entry-row-${entry.id}`} data-kind="dish" data-suggested={suggested} data-edited={edited}>
         <span>{subjectText(entry.dish)}</span>
         <button
           type="button"
@@ -73,7 +79,7 @@ function EntryRow(props: RowProps) {
     );
   }
   return (
-    <li data-testid={`plan-entry-row-${entry.id}`}>
+    <li data-testid={`plan-entry-row-${entry.id}`} data-suggested={suggested} data-edited={edited}>
       <span>{entry.product ? subjectText(entry.product) : ""}</span>
       <input
         type="text"
@@ -161,6 +167,41 @@ function MealBlock(props: { day: DaySheet; meal: Meal; view: PlanViewProps }) {
   );
 }
 
+// Suggest tomorrow (REQ-024): the button, the waiting line, the notice and the failure message of the next day.
+function SuggestControls(props: { day: DaySheet; view: PlanViewProps }) {
+  const { day, view } = props;
+  const shownSuggest = view.state.suggest;
+  return (
+    <div>
+      {view.onSuggest ? (
+        <button
+          type="button"
+          disabled={view.busy || view.waiting === true || day.closed}
+          onClick={() => view.onSuggest?.()}
+          data-testid="suggest-tomorrow"
+        >
+          Suggest tomorrow
+        </button>
+      ) : null}
+      {view.waiting === true ? (
+        <p role="status" data-testid="suggest-tomorrow-waiting">
+          Asking for a suggestion. This can take up to a minute...
+        </p>
+      ) : null}
+      {shownSuggest?.notice ? (
+        <p role="status" data-testid="suggest-tomorrow-notice">
+          Nothing bought was used for this suggestion.
+        </p>
+      ) : null}
+      {shownSuggest?.error ? (
+        <p role="alert" data-testid="suggest-tomorrow-error" data-code={shownSuggest.error.code}>
+          {shownSuggest.error.text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function PlanView(props: PlanViewProps) {
   const { state } = props;
   return (
@@ -179,11 +220,12 @@ export function PlanView(props: PlanViewProps) {
           {state.error.text}
         </p>
       ) : null}
-      {state.days.map((day) => (
+      {state.days.map((day, index) => (
         <section key={day.date} data-testid={`plan-day-${day.date}`} data-date={day.date}>
           <h3>{day.date === state.today ? "Today" : "Next day"}</h3>
           <p data-testid="plan-day-date">{day.date}</p>
           {day.closed ? <p>This day is closed.</p> : null}
+          {index === 1 && day.date !== state.today ? <SuggestControls day={day} view={props} /> : null}
           <CloseReminder dates={props.reminders?.[day.date]} />
           <DayResultList prefix="plan" result={day.result} />
           {MEALS.map((meal) => (

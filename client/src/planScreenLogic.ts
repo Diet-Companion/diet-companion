@@ -3,7 +3,17 @@
 
 import type { Api, Product } from "./api";
 import type { Dish, DishApi } from "./dishApi";
-import type { DayResult, DaySheet, Meal, PlanApi, PlanDishApi, PlanEntry, PlanError, PlanOpenApi } from "./planApi";
+import type {
+  DayResult,
+  DaySheet,
+  Meal,
+  PlanApi,
+  PlanDishApi,
+  PlanEntry,
+  PlanError,
+  PlanOpenApi,
+  PlanSuggestApi,
+} from "./planApi";
 import {
   EMPTY_FORM,
   entryInput,
@@ -18,7 +28,7 @@ import type { TargetsApi } from "./targetsApi";
 
 export interface PlanDeps {
   /** getOpenDays feeds the close reminder (REQ-011); it is optional and never blocks planning. */
-  plan: PlanApi & Partial<PlanOpenApi> & Partial<PlanDishApi>;
+  plan: PlanApi & Partial<PlanOpenApi> & Partial<PlanDishApi> & Partial<PlanSuggestApi>;
   targets: Pick<TargetsApi, "getTargetRanges">;
   products: Pick<Api, "listProducts">;
   /** Read only: a dish pick never writes a dish (ADR-025/C-003). */
@@ -31,6 +41,14 @@ export interface ShownError {
   text: string;
 }
 
+/** What the last Suggest tomorrow request left to show (REQ-024). */
+export interface SuggestShown {
+  /** The failure of the request: its code (suggestion.unavailable, suggestion.unusable, day.closed, failed) and text. */
+  error: { code: string; text: string } | null;
+  /** True when the response said nothing bought was used (REQ-024/AC-009, AC-010). */
+  notice: boolean;
+}
+
 export interface PlanState {
   today: string;
   /** Today, then the next day. */
@@ -41,6 +59,8 @@ export interface PlanState {
   error: ShownError | null;
   /** The dish chosen to pick, by formKey(date, meal). */
   dishPicks?: Record<string, string>;
+  /** The error and notice of the last Suggest tomorrow request. */
+  suggest?: SuggestShown;
 }
 
 export interface Catalogs {
@@ -197,4 +217,36 @@ export async function removeEntry(deps: PlanDeps, state: PlanState, date: string
   const edits = { ...state.edits };
   delete edits[entry.id];
   return afterWrite(deps, { ...state, edits });
+}
+
+export const SUGGEST_FAILED_TEXT = "The suggestion failed. Your plan was left as it was.";
+
+/** Clears the notice and error of the last Suggest tomorrow request: it clears on the next request (REQ-024). */
+export function clearSuggest(state: PlanState): PlanState {
+  return { ...state, suggest: { error: null, notice: false } };
+}
+
+function suggestFailed(state: PlanState, code: string): Next {
+  return { kind: "state", state: { ...state, suggest: { error: { code, text: SUGGEST_FAILED_TEXT }, notice: false } } };
+}
+
+/**
+ * One Suggest tomorrow request (REQ-024): one suggestTomorrow call, never limited. With applied the returned plan
+ * shows for its day, then the days are read again as after every write. A failure leaves the plan as it was.
+ */
+export async function suggestTomorrow(deps: PlanDeps, state: PlanState): Promise<Next> {
+  const cleared = clearSuggest(state);
+  const call = deps.plan.suggestTomorrow?.bind(deps.plan);
+  if (!call) return suggestFailed(cleared, "failed");
+  const r = await call();
+  if (r.kind === "unauthorized") return { kind: "unauthorized" };
+  if (r.kind === "day_closed") return suggestFailed(cleared, "day.closed");
+  if (r.kind === "unavailable") return suggestFailed(cleared, "suggestion.unavailable");
+  if (r.kind === "unusable") return suggestFailed(cleared, "suggestion.unusable");
+  if (r.kind !== "ok") return suggestFailed(cleared, "failed");
+  const { plan, applied, nothing_bought_used: notice } = r.suggestion;
+  const suggest: SuggestShown = { error: null, notice };
+  if (!applied) return { kind: "state", state: { ...cleared, suggest } };
+  const days = cleared.days.map((d) => (d.date === plan.date ? plan : d));
+  return afterWrite(deps, { ...cleared, days, suggest });
 }
