@@ -45,7 +45,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: 67e4d1ce4d2d00e6383a1b674fefb92c347744e3
+  STAFF_SHA: be3e86cd6d47af03b303efe4a25084b11f277b9c
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -657,6 +657,17 @@ jobs:
             [ -s "$WORK/patch/applied.json" ] && extra+=(--applied "$WORK/patch/applied.json"
                                                          --patch-artifact "qa-patch-$RUN_ID")
             [ -s "$WORK/sandbox/sandbox.json" ] && extra+=(--sandbox "$WORK/sandbox/sandbox.json")
+            # Item IDs (S-GEN-071): number after the highest P-n, SI-n and D-n already on this ticket
+            # and on the REQ tickets defect items go to. A failed scan only restarts numbering at 1,
+            # which S-GEN-071 tolerates; it never stops the post.
+            scan=(--repo "$REPO" --issue "$ISSUE" --out "$WORK/item-ids.json")
+            [ -s "$WORK/req-tickets.json" ] && scan+=(--req-tickets "$WORK/req-tickets.json")
+            extra+=(--issue "$ISSUE")
+            if python3 staff/harness/item_ids.py scan "${scan[@]}"; then
+              extra+=(--item-ids "$WORK/item-ids.json")
+            else
+              echo "::warning::item ID scan failed; item numbering starts at 1"
+            fi
             python3 staff/harness/render_qa.py render --in "$WORK/validated.json" \
               --meta "$WORK/qa-meta.json" "${extra[@]}" "${footer[@]}" && rendered=true
           fi
