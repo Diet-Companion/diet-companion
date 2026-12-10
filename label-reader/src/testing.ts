@@ -1,7 +1,8 @@
+import type { CompleteOutcomeCode, CompleteProvider, CompleteResult } from "./anthropic-complete.js";
 import type { LookupValues, ProductLookupProvider } from "./index.js";
 
 /**
- * The testing entry (ADR-022/C-003). The production entry (index.ts) never imports this file, and no
+ * The testing entry (ADR-022/C-003, ADR-030/C-011). The production entry (index.ts) never imports this file, and no
  * environment setting selects the fake in production.
  */
 
@@ -46,6 +47,39 @@ export function createFakeLookupProvider(script: Readonly<Record<string, FakeLoo
         fibre: result.fibre ?? null,
         salt: result.salt ?? null,
       };
+    },
+  };
+}
+
+/** What the complete fake answers: a text (a plan or not), or an outcome code such as a timeout. */
+export type FakeCompleteAnswer = { text: string; stopReason?: string } | { code: CompleteOutcomeCode };
+
+export interface FakeCompleteCall {
+  instruction: string;
+  payload: string;
+  runId?: string;
+  deadlineMs: number;
+}
+
+export interface FakeCompleter extends CompleteProvider {
+  /** Every call received, in order, with the instruction and payload exactly as received (A-078). */
+  readonly calls: readonly FakeCompleteCall[];
+}
+
+/**
+ * A complete() double. Answers are returned in order and the last one repeats. With no script it answers the
+ * text "{}". It never reads or changes the instruction or the payload.
+ */
+export function createFakeCompleter(script: readonly FakeCompleteAnswer[] = []): FakeCompleter {
+  const answers: readonly FakeCompleteAnswer[] = script.length > 0 ? script : [{ text: "{}" }];
+  const calls: FakeCompleteCall[] = [];
+  return {
+    calls,
+    async complete(instruction, payload, runId, deadlineMs): Promise<CompleteResult> {
+      calls.push(runId === undefined ? { instruction, payload, deadlineMs } : { instruction, payload, runId, deadlineMs });
+      const answer = answers[Math.min(calls.length - 1, answers.length - 1)]!;
+      if ("code" in answer) return { ok: false, code: answer.code };
+      return { ok: true, text: answer.text, stopReason: answer.stopReason ?? "end_turn" };
     },
   };
 }
