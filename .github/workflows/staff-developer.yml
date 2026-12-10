@@ -82,7 +82,9 @@ env:
   # S-DEV-033 starting value: $6 and 45 minutes. Runs bill to the operator's Claude subscription,
   # so this caps the CLI's notional API-price cost, not money spent. It still stops a runaway run.
   MAX_RUN_USD: "6"
-  MAX_TURNS: "40"
+  # Turns only stop a stuck run: S-DEV-033's $6 and 45-minute caps are the real stops. 40 stopped a two-component
+  # slice (#299, 39 turns, $0.56) before it wrote anything (operator decision, 2026-12-10).
+  MAX_TURNS: "80"
   # S-DEV-006 starting value: at most 3 fix-up runs per draft, and 3 check rounds per PR.
   FIXUP_ROUNDS: "3"
   # The ci jobs whose failure starts a check round. Infrastructure jobs (image) don't.

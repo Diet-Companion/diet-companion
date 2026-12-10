@@ -55,7 +55,9 @@ env:
   # S-QA-045 starting value: $5 and 20 minutes per test-gen run. Runs bill to the operator's Claude
   # subscription, so this caps the CLI's notional API-price cost. It still stops a runaway run.
   MAX_RUN_USD: "5"
-  MAX_TURNS: "40"
+  # Turns only stop a stuck run: S-QA-045's $5 and 20-minute caps are the real stops. 40 stopped a two-component
+  # slice (#299, 39 turns, $0.56) before it wrote anything (operator decision, 2026-12-10).
+  MAX_TURNS: "80"
   # S-QA-024 starting value: at most 2 more runs per draft.
   FIXUP_ROUNDS: "2"
   MODEL: ${{ vars.QA_MODEL || 'claude-sonnet-5-5' }}
