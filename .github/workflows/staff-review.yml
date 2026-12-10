@@ -35,7 +35,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: f62268e52e2acefbc7a17789051fc9a5b479a175
+  STAFF_SHA: be3e86cd6d47af03b303efe4a25084b11f277b9c
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
