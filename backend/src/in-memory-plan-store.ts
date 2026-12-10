@@ -20,6 +20,8 @@ interface Row {
 /** A fake PlanStore (and DayCloser) for unit tests. It follows the contract of PlanStore, including the rollback on a throw. */
 export class InMemoryPlanStore implements PlanStore, DayCloser {
   private rows: Row[] = [];
+  /** The suggested_entries rows: entry id to edited. Replaced, never edited in place, so a snapshot is the old map. */
+  private tracking: ReadonlyMap<string, boolean> = new Map();
   private readonly days = new Map<string, { closed_at: Date | null }>();
   private readonly ranges = new Map<string, DayRange[]>();
 
@@ -31,9 +33,18 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
   }
 
   async read(day: string, kind: EntryKind = "plan"): Promise<PlanDay> {
+    const entries = sortEntries(this.rows.filter((r) => r.day === day && r.kind === kind).map((r) => r.entry));
+    const suggested: Record<string, boolean> = {};
+    if (kind === "plan") {
+      for (const entry of entries) {
+        const edited = this.tracking.get(entry.id);
+        if (edited !== undefined) suggested[entry.id] = edited;
+      }
+    }
     return {
       closed: this.days.get(day)?.closed_at != null,
-      entries: sortEntries(this.rows.filter((r) => r.day === day && r.kind === kind).map((r) => r.entry)),
+      entries,
+      ...(Object.keys(suggested).length > 0 ? { suggested } : {}),
     };
   }
 
@@ -77,13 +88,15 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
   async mutate<T>(day: string, _at: Date, work: (tx: PlanTx) => Promise<T>, kind: EntryKind = "plan"): Promise<T> {
     if (this.days.get(day)?.closed_at != null) throw new DayClosedError();
     const before = this.rows;
+    const trackingBefore = this.tracking;
     const hadDay = this.days.has(day);
     if (!hadDay) this.days.set(day, { closed_at: null });
     try {
       return await work(this.tx(day, kind));
     } catch (error) {
-      // Rows are replaced, never edited in place, so the old array is a full snapshot.
+      // Rows and tracking are replaced, never edited in place, so the old values are a full snapshot.
       this.rows = before;
+      this.tracking = trackingBefore;
       if (!hadDay) this.days.delete(day);
       throw error;
     }
@@ -91,12 +104,21 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
 
   private tx(day: string, kind: EntryKind): PlanTx {
     const own = (r: Row): boolean => r.day === day && r.kind === kind;
-    return {
+    const track = (id: string, edited: boolean): void => {
+      this.tracking = new Map(this.tracking).set(id, edited);
+    };
+    const tx: PlanTx = {
       add: async (entry: NewStoredEntry): Promise<StoredEntry> => {
         const same = this.rows.filter((r) => own(r) && r.entry.meal === entry.meal);
         const position = same.reduce((max, r) => Math.max(max, r.entry.position + 1), 0);
         const saved: StoredEntry = { ...entry, id: this.newId(), position };
         this.rows = [...this.rows, { day, kind, entry: saved }];
+        return saved;
+      },
+      addSuggested: async (entry: NewStoredEntry): Promise<StoredEntry> => {
+        if (kind !== "plan") throw new Error("only a plan entry can be suggested");
+        const saved = await tx.add(entry);
+        track(saved.id, false);
         return saved;
       },
       find: async (id: string): Promise<StoredEntry | undefined> => this.rows.find((r) => own(r) && r.entry.id === id)?.entry,
@@ -105,16 +127,32 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
         if (!found) return undefined;
         const changed: StoredEntry = { ...found.entry, grams: amount.grams, pieces: amount.pieces };
         this.rows = this.rows.map((r) => (r === found ? { day, kind, entry: changed } : r));
+        if (this.tracking.has(id)) track(id, true);
         return changed;
       },
       remove: async (id: string): Promise<boolean> => {
         const found = this.rows.find((r) => own(r) && r.entry.id === id);
         if (!found) return false;
         this.rows = this.rows.filter((r) => r !== found);
+        if (this.tracking.has(id)) {
+          const next = new Map(this.tracking);
+          next.delete(id);
+          this.tracking = next;
+        }
         return true;
       },
       list: async (meal: Meal, other: EntryKind = kind): Promise<StoredEntry[]> =>
         sortEntries(this.rows.filter((r) => r.day === day && r.kind === other && r.entry.meal === meal).map((r) => r.entry)),
+      suggestions: async (meal: Meal): Promise<Record<string, boolean>> => {
+        const out: Record<string, boolean> = {};
+        for (const r of this.rows) {
+          if (r.day !== day || r.kind !== "plan" || r.entry.meal !== meal) continue;
+          const edited = this.tracking.get(r.entry.id);
+          if (edited !== undefined) out[r.entry.id] = edited;
+        }
+        return out;
+      },
     };
+    return tx;
   }
 }

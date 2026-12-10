@@ -6,6 +6,7 @@ import {
   DayClosedError,
   MEALS,
   isMeal,
+  suggestionMark,
   type EntryKind,
   type Meal,
   type PlanStore,
@@ -35,7 +36,7 @@ export interface PlanRouteDeps {
   timeZone: string;
 }
 
-/** IF-001@2.0.0 Entry: no from_dish_id; dish is set only for an entry saved as a whole dish before 2.0.0. */
+/** IF-001@2.2.0 Entry: no from_dish_id; dish is set only for an entry saved as a whole dish before 2.0.0. */
 export interface EntryResponse {
   id: string;
   meal: string;
@@ -45,6 +46,10 @@ export interface EntryResponse {
   grams: number | null;
   pieces: number | null;
   weight_grams: number;
+  /** True only for a plan entry with a suggested_entries row (ADR-032/C-004). */
+  suggested: boolean;
+  /** True only when that row's edited flag is true. */
+  edited: boolean;
 }
 
 /** The largest amount the integer columns of day_entries hold (migration 007). */
@@ -125,7 +130,8 @@ async function requireOwner(deps: PlanRouteDeps, request: FastifyRequest): Promi
   }
 }
 
-async function toEntryResponse(deps: PlanRouteDeps, entry: StoredEntry): Promise<EntryResponse> {
+/** `edited` is the flag of the entry's suggested_entries row, or undefined when it has none (ADR-032/C-004). */
+async function toEntryResponse(deps: PlanRouteDeps, entry: StoredEntry, edited?: boolean): Promise<EntryResponse> {
   let product: ProductResponse | null = null;
   let dish: DishResponse | null = null;
   let weight = 0;
@@ -141,6 +147,7 @@ async function toEntryResponse(deps: PlanRouteDeps, entry: StoredEntry): Promise
     dish = await toDishResponse(deps.products, found);
     weight = dish.total_weight_grams;
   }
+  const mark = suggestionMark(edited);
   return {
     id: entry.id,
     meal: entry.meal,
@@ -150,6 +157,8 @@ async function toEntryResponse(deps: PlanRouteDeps, entry: StoredEntry): Promise
     grams: entry.grams,
     pieces: entry.pieces,
     weight_grams: weight,
+    suggested: mark.suggested,
+    edited: mark.edited,
   };
 }
 
@@ -291,7 +300,9 @@ async function buildDaySheet(deps: PlanRouteDeps, date: string, today: string) {
   const meals = [];
   for (const meal of MEALS) {
     const entries = [];
-    for (const entry of day.entries.filter((e) => e.meal === meal)) entries.push(await toEntryResponse(deps, entry));
+    for (const entry of day.entries.filter((e) => e.meal === meal)) {
+      entries.push(await toEntryResponse(deps, entry, day.suggested?.[entry.id]));
+    }
     meals.push({ meal, has_plan: entries.length > 0, entries, totals: parts.meals[meal] });
   }
   return {
@@ -372,6 +383,7 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
   });
 
   // IF-001@2.0.0 changePlanEntry: only the amount changes (A-038); a whole-dish entry saved before 2.0.0 is refused (amount_on_dish).
+  // A suggested entry comes back with edited true (ADR-032/C-003).
   app.patch("/days/:date/plan/entries/:entryId", async (request, reply) => {
     if (!(await requireOwner(deps, request))) return unauthorised(request, reply);
     const { date, entryId } = request.params as { date: string; entryId: string };
@@ -384,7 +396,8 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
 
     try {
       const changed = await deps.plans.mutate(date, clock(), (tx) => changeEntryWork(deps, body, entryId, tx));
-      return reply.code(200).send(await toEntryResponse(deps, changed));
+      const flags = (await deps.plans.read(date)).suggested;
+      return reply.code(200).send(await toEntryResponse(deps, changed, flags?.[changed.id]));
     } catch (error) {
       if (error instanceof DayClosedError) return closed(request, reply);
       if (error instanceof EntryMissing) return notFound(request, reply);

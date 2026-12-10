@@ -30,7 +30,20 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
       `SELECT ${COLUMNS} FROM day_entries WHERE kind = $2::text AND day = $1::date`,
       [day, kind],
     );
-    return { closed: closed.rows[0]?.closed === true, entries: sortEntries(found.rows) };
+    const suggested: Record<string, boolean> = {};
+    if (kind === "plan") {
+      const rows = await this.pool.query<{ entry_id: string; edited: boolean }>(
+        `SELECT s.entry_id, s.edited FROM suggested_entries s JOIN day_entries d ON d.id = s.entry_id
+         WHERE d.kind = 'plan' AND d.day = $1::date`,
+        [day],
+      );
+      for (const row of rows.rows) suggested[row.entry_id] = row.edited;
+    }
+    return {
+      closed: closed.rows[0]?.closed === true,
+      entries: sortEntries(found.rows),
+      ...(Object.keys(suggested).length > 0 ? { suggested } : {}),
+    };
   }
 
   /**
@@ -123,18 +136,25 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
   }
 
   private tx(client: pg.PoolClient, day: string, at: Date, kind: EntryKind): PlanTx {
+    const add = async (entry: NewStoredEntry): Promise<StoredEntry> => {
+      // The day row is locked, so max(position) + 1 cannot race (ADR-017/C-002).
+      const saved = await client.query<StoredEntry>(
+        `INSERT INTO day_entries (id, kind, day, meal, position, product_id, dish_id, grams, pieces, from_dish_id, created_at)
+         SELECT $1::text, $10::text, $2::date, $3::text, COALESCE(MAX(position) + 1, 0),
+                $4::text, $5::text, $6::integer, $7::integer, $8::text, $9::timestamptz
+         FROM day_entries WHERE kind = $10::text AND day = $2::date AND meal = $3::text
+         RETURNING ${COLUMNS}`,
+        [this.newId(), day, entry.meal, entry.product_id, entry.dish_id, entry.grams, entry.pieces, entry.from_dish_id, at, kind],
+      );
+      return saved.rows[0] as StoredEntry;
+    };
     return {
-      add: async (entry: NewStoredEntry): Promise<StoredEntry> => {
-        // The day row is locked, so max(position) + 1 cannot race (ADR-017/C-002).
-        const saved = await client.query<StoredEntry>(
-          `INSERT INTO day_entries (id, kind, day, meal, position, product_id, dish_id, grams, pieces, from_dish_id, created_at)
-           SELECT $1::text, $10::text, $2::date, $3::text, COALESCE(MAX(position) + 1, 0),
-                  $4::text, $5::text, $6::integer, $7::integer, $8::text, $9::timestamptz
-           FROM day_entries WHERE kind = $10::text AND day = $2::date AND meal = $3::text
-           RETURNING ${COLUMNS}`,
-          [this.newId(), day, entry.meal, entry.product_id, entry.dish_id, entry.grams, entry.pieces, entry.from_dish_id, at, kind],
-        );
-        return saved.rows[0] as StoredEntry;
+      add,
+      addSuggested: async (entry: NewStoredEntry): Promise<StoredEntry> => {
+        if (kind !== "plan") throw new Error("only a plan entry can be suggested");
+        const saved = await add(entry);
+        await client.query("INSERT INTO suggested_entries (entry_id, edited) VALUES ($1::text, false)", [saved.id]);
+        return saved;
       },
       find: async (id: string): Promise<StoredEntry | undefined> => {
         const found = await client.query<StoredEntry>(
@@ -149,9 +169,12 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
            WHERE id = $1 AND kind = $5::text AND day = $2::date RETURNING ${COLUMNS}`,
           [id, day, amount.grams, amount.pieces, kind],
         );
+        // ADR-032/C-003: a successful change of a suggested entry marks it edited, also for the same amount.
+        if (changed.rows[0]) await client.query("UPDATE suggested_entries SET edited = true WHERE entry_id = $1::text", [id]);
         return changed.rows[0];
       },
       remove: async (id: string): Promise<boolean> => {
+        // The suggested_entries row goes with it (ON DELETE CASCADE).
         const removed = await client.query("DELETE FROM day_entries WHERE id = $1 AND kind = $3::text AND day = $2::date", [
           id,
           day,
@@ -165,6 +188,16 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
           [day, meal, other],
         );
         return found.rows;
+      },
+      suggestions: async (meal: Meal): Promise<Record<string, boolean>> => {
+        const found = await client.query<{ entry_id: string; edited: boolean }>(
+          `SELECT s.entry_id, s.edited FROM suggested_entries s JOIN day_entries d ON d.id = s.entry_id
+           WHERE d.kind = 'plan' AND d.day = $1::date AND d.meal = $2::text`,
+          [day, meal],
+        );
+        const out: Record<string, boolean> = {};
+        for (const row of found.rows) out[row.entry_id] = row.edited;
+        return out;
       },
     };
   }

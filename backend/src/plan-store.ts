@@ -33,24 +33,64 @@ export function sortEntries(entries: readonly StoredEntry[]): StoredEntry[] {
   return [...entries].sort((a, b) => MEALS.indexOf(a.meal) - MEALS.indexOf(b.meal) || a.position - b.position);
 }
 
+/** The edited flag of each suggested plan entry, by entry id. An entry with no tracking row is not in it. */
+export type SuggestedFlags = Readonly<Record<string, boolean>>;
+
+export interface SuggestionMark {
+  suggested: boolean;
+  edited: boolean;
+  /** A later suggestion may replace the entry: its tracking row exists and edited is false. */
+  replaceable: boolean;
+}
+
+/**
+ * The one function that decides what a suggested-entry row means (ADR-032/C-004). `edited` is the row's flag, or
+ * undefined when the entry has no row. The apply and the suggested and edited fields of Entry both use it.
+ */
+export function suggestionMark(edited: boolean | undefined): SuggestionMark {
+  return { suggested: edited !== undefined, edited: edited === true, replaceable: edited === false };
+}
+
+/** The entries of one meal that a later suggestion may replace (ADR-031/C-006). */
+export function replaceableEntries(entries: readonly StoredEntry[], flags: SuggestedFlags | undefined): StoredEntry[] {
+  return entries.filter((entry) => suggestionMark(flags?.[entry.id]).replaceable);
+}
+
+/** The meals a suggestion can fill: no entries, or at least one unedited suggested entry (ADR-031/C-005). */
+export function fillableMeals(entries: readonly StoredEntry[], flags: SuggestedFlags | undefined): Meal[] {
+  return MEALS.filter((meal) => {
+    const own = entries.filter((entry) => entry.meal === meal);
+    return own.length === 0 || replaceableEntries(own, flags).length > 0;
+  });
+}
+
 /** What a change may do while the day row is locked. It acts on the rows of one day and one kind only. */
 export interface PlanTx {
   /** Adds an entry with a new id at the next position of its meal. */
   add(entry: NewStoredEntry): Promise<StoredEntry>;
+  /** Adds a plan entry and its suggested_entries row (edited false) in the same transaction (ADR-032/C-002). Plan changes only. */
+  addSuggested(entry: NewStoredEntry): Promise<StoredEntry>;
   /** An entry of this day by id, or undefined. */
   find(id: string): Promise<StoredEntry | undefined>;
-  /** Sets the amount of a product entry (A-038): the only update after insert (ADR-017/C-002). Undefined when not found. */
+  /**
+   * Sets the amount of a product entry (A-038). When the entry has a suggested_entries row, edited becomes true in the
+   * same transaction, also for the same amount (ADR-032/C-003). Undefined when not found.
+   */
   setAmount(id: string, amount: { grams: number | null; pieces: number | null }): Promise<StoredEntry | undefined>;
-  /** Deletes the row (A-039). False when not found. */
+  /** Deletes the row (A-039), and its suggested_entries row. False when not found. */
   remove(id: string): Promise<boolean>;
   /** The entries of this day and meal in position order, of the kind of this change unless another kind is named. */
   list(meal: Meal, kind?: EntryKind): Promise<StoredEntry[]>;
+  /** The edited flags of the suggested plan entries of this day and meal. */
+  suggestions(meal: Meal): Promise<Record<string, boolean>>;
 }
 
 /** One day of the plan or log as read: whether the day is closed, and its entries in meal and position order. */
 export interface PlanDay {
   closed: boolean;
   entries: StoredEntry[];
+  /** Plan reads only: the edited flag of each suggested entry. Absent when the day has no suggested entry. */
+  suggested?: Record<string, boolean>;
 }
 
 /** Storage seam for the day plan and log. Only CMP-002 reaches the database (ADR-003/C-002). */

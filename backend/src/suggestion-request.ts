@@ -1,6 +1,6 @@
 import type { CompleteProvider, CompleteResult } from "@diet-companion/label-reader";
 import { isDishSelectable, type DishStore } from "./dish-store.js";
-import { MEALS, type PlanStore } from "./plan-store.js";
+import { fillableMeals, type PlanStore } from "./plan-store.js";
 import type { PlanningNotesStore } from "./planning-notes-store.js";
 import { isSelectable, type Product, type ProductStore } from "./products.js";
 import type { ShoppingPlanStore } from "./shopping-plan-store.js";
@@ -195,8 +195,8 @@ function gramsOf(grams: number | null, pieces: number | null, pieceWeight: numbe
 }
 
 /**
- * Builds the typed request from the stores (ADR-030/C-015). Today and tomorrow are Owner-zone dates (ADR-015). In this
- * slice the meals to fill are the meals of tomorrow that hold no entries.
+ * Builds the typed request from the stores (ADR-030/C-015). Today and tomorrow are Owner-zone dates (ADR-015). The
+ * meals to fill are the meals of tomorrow that hold no entries or at least one unedited suggested entry (ADR-031/C-005).
  */
 export async function buildSuggestionPayload(deps: SuggestionRequestDeps, now: Date): Promise<SuggestionPayload> {
   const today = todayIn(now, deps.timeZone);
@@ -209,8 +209,7 @@ export async function buildSuggestionPayload(deps: SuggestionRequestDeps, now: D
   };
 
   const tomorrowPlan = await deps.plans.read(tomorrow, "plan");
-  const filled = new Set<string>(tomorrowPlan.entries.map((entry) => entry.meal));
-  const mealsToFill = MEALS.filter((meal) => !filled.has(meal));
+  const mealsToFill: string[] = fillableMeals(tomorrowPlan.entries, tomorrowPlan.suggested);
 
   const range = async (nutrient: (typeof TARGET_NUTRIENTS)[number]): Promise<Range> => {
     const row = await deps.targets.rangeInForce(nutrient, tomorrow);
