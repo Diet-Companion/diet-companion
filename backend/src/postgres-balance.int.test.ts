@@ -54,7 +54,11 @@ describe("migration 010: daily balance", () => {
   // cites: ADR-027/C-001
   it("applies on top of 009 and creates the balance and plan tables empty", async () => {
     expect(appliedOn009[appliedOn009.length - 1]).toMatch(/^009_/);
-    expect(await migrate(migrations)).toEqual([expect.stringMatching(/^010_/)]);
+    // Apply 010 alone on top of 009: later migrations (011 on) are not part of this check.
+    for (const file of readdirSync(migrations).filter((f) => f.startsWith("010_"))) {
+      copyFileSync(join(migrations, file), join(before010, file));
+    }
+    expect(await migrate(before010)).toEqual([expect.stringMatching(/^010_/)]);
     for (const table of ["daily_balance", "weekly_plan", "plan_entries"]) {
       const count = await pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${table}`);
       expect(count.rows[0]?.n).toBe("0");

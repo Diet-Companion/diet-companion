@@ -6,6 +6,7 @@ import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
 import { PostgresBalanceStore } from "./postgres-balance-store.js";
 import { PostgresDishStore } from "./postgres-dish-store.js";
+import { PostgresPlanningNotesStore } from "./postgres-planning-notes-store.js";
 import { PostgresPlanStore } from "./postgres-plan-store.js";
 import { readShopOrder } from "./postgres-shop-order.js";
 import { PostgresProductStore } from "./postgres-store.js";
@@ -51,6 +52,7 @@ async function main(): Promise<void> {
     targetStore: new PostgresTargetStore(pool),
     planStore: new PostgresPlanStore(pool, randomUUID),
     balanceStore: new PostgresBalanceStore(pool),
+    planningNotesStore: new PostgresPlanningNotesStore(pool),
     shoppingPlanStore: new PostgresShoppingPlanStore(pool, randomUUID),
     shopOrder: () => readShopOrder(pool),
     timeZone,
