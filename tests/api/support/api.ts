@@ -1,10 +1,12 @@
 // API test support (S-QA-004 API layer, S-TESTAB-002/-004/-008). Every test file gets its own PostgreSQL schema,
 // migrated from scratch, and the real backend built in-process with the real stores and the real Owner login.
-// External services are faked at their seams: the label provider (CMP-003), the lookup provider and the clock.
+// External services are faked at their seams: the label provider (CMP-003), the lookup provider, the Claude
+// complete() provider and the clock.
 // Needs DATABASE_URL, a throwaway test database (CI's integration job provides one).
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
+import type { CompleteProvider, LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
+import { createFakeCompleter, type FakeCompleteAnswer, type FakeCompleteCall } from "@diet-companion/label-reader/testing";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { buildApp } from "../../../backend/src/app.js";
@@ -28,6 +30,12 @@ export interface ApiOptions {
    * key left out, is not found), or an Error that makes every lookup fail. Default: no provider.
    */
   lookup?: Record<string, LookupFound> | Error;
+  /**
+   * The fake Claude complete() provider, wired into the app's completeProvider. The script is the answers in order
+   * (the last one repeats): a fixed answer text, or an error code such as provider.timeout. An empty script answers
+   * the text "{}". Default: no provider, so a suggestion gives suggestion.unavailable.
+   */
+  complete?: readonly FakeCompleteAnswer[];
   /** The clock seam. Default: the system clock. */
   now?: () => Date;
 }
@@ -38,6 +46,16 @@ export interface Api {
   password: string;
   /** How many times the fake lookup provider has been called. */
   readonly lookupCalls: number;
+  /**
+   * Every call the fake complete() provider has received since the last script, in order, with the instruction and
+   * the payload (a JSON document) exactly as received, the run id and the deadline. Empty without the complete option.
+   */
+  readonly completeCalls: readonly FakeCompleteCall[];
+  /**
+   * Replaces the script of the fake complete() provider and forgets the calls recorded so far. Needs the complete
+   * option. Use it when the answer holds ids that exist only after the test has created its data.
+   */
+  scriptComplete(script: readonly FakeCompleteAnswer[]): void;
   /** Logs in as the Owner; later requests carry the session cookie. */
   login(): Promise<void>;
   /** Forgets the session cookie, so requests are anonymous. */
@@ -106,6 +124,13 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
           },
         };
 
+  // The Claude seam: a delegating provider, so scriptComplete can swap the fake without rebuilding the app.
+  let completer = createFakeCompleter(options.complete ?? []);
+  const completeProvider: CompleteProvider | undefined =
+    options.complete === undefined
+      ? undefined
+      : { complete: (...args: Parameters<CompleteProvider["complete"]>) => completer.complete(...args) };
+
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
     dishStore: new PostgresDishStore(pool, randomUUID),
@@ -116,6 +141,7 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     },
     labelProvider,
     lookupProvider,
+    completeProvider,
     clock: options.now,
   });
   await app.ready();
@@ -129,6 +155,13 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     password,
     get lookupCalls() {
       return lookupCalls;
+    },
+    get completeCalls() {
+      return completer.calls;
+    },
+    scriptComplete(script) {
+      if (options.complete === undefined) throw new Error("scriptComplete needs the complete option");
+      completer = createFakeCompleter(script);
     },
     async login() {
       const res = await app.inject({ method: "POST", url: "/auth/login", payload: { password } });
