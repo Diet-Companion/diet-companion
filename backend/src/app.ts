@@ -12,6 +12,8 @@ import { registerDishRoutes } from "./dishes.js";
 import { InMemoryDishStore } from "./in-memory-dish-store.js";
 import { InMemoryPlanStore } from "./in-memory-plan-store.js";
 import { registerLogRoutes } from "./log.js";
+import { registerPlanningNotesRoutes } from "./planning-notes.js";
+import { InMemoryPlanningNotesStore, type PlanningNotesStore } from "./planning-notes-store.js";
 import { PlanTrackingProductStore } from "./plan-product-store.js";
 import { registerPlanRoutes } from "./plan.js";
 import type { PlanStore } from "./plan-store.js";
@@ -53,6 +55,8 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   planStore?: PlanStore;
   /** The daily balance storage seam (IF-001@2.1.0 getDailyBalance, setDailyBalance). Default: an in-memory store. */
   balanceStore?: BalanceStore;
+  /** The planning notes storage seam (IF-001@2.2.0 getPlanningNotes, setPlanningNotes). Default: an in-memory store. */
+  planningNotesStore?: PlanningNotesStore;
   /** The weekly shopping plan storage seam (IF-001@2.1.0 shopping plan operations). Default: an in-memory store. */
   shoppingPlanStore?: ShoppingPlanStore;
   /**
@@ -160,6 +164,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   // IF-001@2.1.0 getDailyBalance and setDailyBalance (ADR-027/C-007). The balance never reads the journal (A-005).
   const balance = options.balanceStore ?? new InMemoryBalanceStore();
   registerBalanceRoutes(app, { balance, isOwner });
+  // IF-001@2.2.0 getPlanningNotes and setPlanningNotes (REQ-023, ADR-032/C-001).
+  const notes = options.planningNotesStore ?? new InMemoryPlanningNotesStore();
+  registerPlanningNotesRoutes(app, { notes, isOwner, clock: options.clock });
   // IF-001@1.5.0 day plan and meal log operations share one store (ADR-017).
   const plans = options.planStore ?? new InMemoryPlanStore(randomUUID);
   // IF-001@1.6.0 closeDay and getOpenDays (ADR-020). The sheets read the ranges in force through targets and the
