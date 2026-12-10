@@ -38,10 +38,10 @@ env:
   STAFF_REPO: Diet-Companion/staff
   # Pinned staff commit for the harvest script, the identity list and the code lists. `<pin>` fails
   # closed; the human pins it to the staff commit that ships harness/experience_harvest.py.
-  STAFF_SHA: f43c353e3a9eea11c890341251c5fed6190ab61e
+  STAFF_SHA: fe58f972a263a643a59954ff6711d7b690eb190b
   # The record level's pin (templates/record-job.yml). Pin it to the same commit: the ledger schema there
   # must accept the harvest's records.
-  RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315
+  RECORD_STAFF_SHA: fe58f972a263a643a59954ff6711d7b690eb190b
   RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
