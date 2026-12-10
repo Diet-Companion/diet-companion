@@ -28,7 +28,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: 05daa6079178354c3a3b821647f4768d0ff743bf
+  STAFF_SHA: be3e86cd6d47af03b303efe4a25084b11f277b9c
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -415,7 +415,15 @@ jobs:
                   --model "$MODEL" --staff-sha "$STAFF_SHA")
           rendered=false
           if [ "$OK" = true ] && [ -s "$WORK/validated.json" ]; then
-            python3 staff/harness/render_comment.py render --in "$WORK/validated.json" "${footer[@]}" \
+            # Item IDs (S-GEN-071): number after the highest P-n already on this ticket. A failed
+            # scan only restarts numbering at 1, which S-GEN-071 tolerates; it never stops the post.
+            ids=(--issue "$ISSUE")
+            if python3 staff/harness/item_ids.py scan --repo "$REPO" --issue "$ISSUE" --out "$WORK/item-ids.json"; then
+              ids+=(--item-ids "$WORK/item-ids.json")
+            else
+              echo "::warning::item ID scan failed; item numbering starts at 1"
+            fi
+            python3 staff/harness/render_comment.py render --in "$WORK/validated.json" "${ids[@]}" "${footer[@]}" \
               && rendered=true
           fi
           if [ "$rendered" != true ]; then
