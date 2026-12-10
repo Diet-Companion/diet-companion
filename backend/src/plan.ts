@@ -227,8 +227,14 @@ function roundPickAmount(value: number): number {
  * inside the day-row lock. It only reads the dish and the products and never writes to them (ADR-025/C-003).
  * One product entry per dish line, after the entries the meal has, in line order, with the exact product id of the
  * line (R-009; no selectable check) and its unit, never converted (A-057, A-060).
+ * suggestTomorrow calls it too (ADR-031/C-004); it refuses before it adds anything.
  */
-async function dishPickWork(deps: PlanRouteDeps, dishId: string, meal: Meal, tx: PlanTx): Promise<StoredEntry[]> {
+async function dishPickWork(
+  deps: Pick<PlanRouteDeps, "dishes" | "products">,
+  dishId: string,
+  meal: Meal,
+  tx: PlanTx,
+): Promise<StoredEntry[]> {
   const found = await deps.dishes.get(dishId);
   if (!found) throw new DishPickRefused(["dish_not_found"], []);
   if (!isDishSelectable(found.state)) throw new DishPickRefused(["dish_not_selectable"], []);
@@ -275,6 +281,31 @@ function sendPickRefusal(request: FastifyRequest, reply: FastifyReply, error: Di
   });
 }
 
+/**
+ * The DaySheet of a day's plan (IF-001@2.2.0 DaySheet): the plan entries by meal, the meal totals and the result against
+ * the ranges. getDayPlan and suggestTomorrow answer with it. `today` is the Owner-zone date of the request.
+ */
+async function buildDaySheet(deps: PlanRouteDeps, date: string, today: string) {
+  const day = await deps.plans.read(date);
+  const parts = await buildSheetParts(deps, date, day.entries, day.closed);
+  const meals = [];
+  for (const meal of MEALS) {
+    const entries = [];
+    for (const entry of day.entries.filter((e) => e.meal === meal)) entries.push(await toEntryResponse(deps, entry));
+    meals.push({ meal, has_plan: entries.length > 0, entries, totals: parts.meals[meal] });
+  }
+  return {
+    kind: "plan" as const,
+    date,
+    today,
+    closed: day.closed,
+    closed_at: await closedAtIso(deps.plans, date),
+    editable: !day.closed && isPlannable(date, today),
+    meals,
+    result: parts.result,
+  };
+}
+
 export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): void {
   const clock = deps.clock ?? ((): Date => new Date());
   const unauthorised = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
@@ -297,24 +328,7 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
     const date = (request.params as { date: string }).date;
     if (!isCalendarDate(date)) return badRequest(request, reply, "The date is not a valid calendar date.");
     const today = todayIn(clock(), deps.timeZone);
-    const day = await deps.plans.read(date);
-    const parts = await buildSheetParts(deps, date, day.entries, day.closed);
-    const meals = [];
-    for (const meal of MEALS) {
-      const entries = [];
-      for (const entry of day.entries.filter((e) => e.meal === meal)) entries.push(await toEntryResponse(deps, entry));
-      meals.push({ meal, has_plan: entries.length > 0, entries, totals: parts.meals[meal] });
-    }
-    return reply.code(200).send({
-      kind: "plan",
-      date,
-      today,
-      closed: day.closed,
-      closed_at: await closedAtIso(deps.plans, date),
-      editable: !day.closed && isPlannable(date, today),
-      meals,
-      result: parts.result,
-    });
+    return reply.code(200).send(await buildDaySheet(deps, date, today));
   });
 
   // IF-001@2.0.0 addPlanEntry. Check order: date and body, day window, day open, then the entry. A body with dish_id is request.invalid.
@@ -399,20 +413,24 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
   });
 }
 
-// Shared with the log routes (log.ts), which use the same entry checks and error forms.
+// Shared with the log routes (log.ts) and the suggestion route (suggestion.ts), which use the same entry checks and error forms.
 export {
   CHANGE_KEYS,
   DishPickRefused,
   EntryMissing,
   EntryRefused,
+  MAX_AMOUNT,
   NEW_ENTRY_KEYS,
   addEntryWork,
   asObject,
+  buildDaySheet,
   changeEntryWork,
+  dishPickWork,
   pickDishProducts,
   readAmount,
   readDishPick,
   requireOwner,
+  roundPickAmount,
   sendError,
   sendPickRefusal,
   toEntryResponse,

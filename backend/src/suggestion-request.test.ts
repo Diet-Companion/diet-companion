@@ -10,7 +10,6 @@ import { InMemoryProductStore, type NewProduct } from "./products.js";
 import { InMemoryShoppingPlanStore } from "./shopping-plan-store.js";
 import { InMemoryTargetStore } from "./target-store.js";
 import {
-  ALLOWED_KEY_PATHS,
   SUGGESTION_BUDGET_MS,
   SUGGESTION_INSTRUCTION,
   requestSuggestion,
@@ -107,50 +106,8 @@ function recordedPayload(fake: FakeCompleter): SuggestionPayload {
   return JSON.parse(fake.calls[0]!.payload) as SuggestionPayload;
 }
 
-/** The key paths of a JSON value, written independently of the module under test. */
-function keyPathsOf(value: unknown, path = "", out = new Set<string>()): Set<string> {
-  if (Array.isArray(value)) {
-    for (const item of value) keyPathsOf(item, `${path}[]`, out);
-    return out;
-  }
-  if (typeof value === "object" && value !== null) {
-    for (const [key, child] of Object.entries(value)) keyPathsOf(child, path === "" ? key : `${path}.${key}`, out);
-    return out;
-  }
-  out.add(path);
-  return out;
-}
-
+// The sentinel and key-path test of 3b moved to suggestion.test.ts, where it goes through suggestTomorrow (ticket #306).
 describe("suggestion request content", () => {
-  // cites: ADR-030/C-017, REQ-024/AC-005, REQ-024/AC-006, REQ-024/AC-016, REQ-024/AC-022
-  it("sends exactly the allow-listed key paths and no never-sent sentinel", async () => {
-    const w = world();
-    const oats = await w.products.add(product("test oat flakes", { brand: "sentinel-brand", shop: "sentinel-shop", type: "other" }));
-    const apple = await w.products.add(product("test apple", { piece_weight: 150, type: "fruits" }));
-    await w.dishes.add({ name: "test porridge", lines: [{ product_id: oats.id, grams: 50, pieces: null }, { product_id: apple.id, grams: null, pieces: 1 }] }, NOW);
-    await w.targets.save({ nutrient: "calories", minimum: 1800, maximum: 2200, effective_from: "2026-01-01" });
-    await w.targets.save({ nutrient: "protein", minimum: 80, maximum: 120, effective_from: "2026-01-01" });
-    await w.targets.save({ nutrient: "fat", minimum: 50, maximum: 90, effective_from: "2026-01-01" });
-    await startShoppingPlan(w, "2026-03-15", [oats.id]);
-    await markAll(w, { [oats.id]: "bought" });
-    await logEntry(w, TODAY, "lunch", oats.id, 60);
-    await w.notes.save("sentinel-notes text", NOW);
-
-    const reply = await requestSuggestion(w.deps, { runId: RUN_ID });
-    expect(reply.ok).toBe(true);
-
-    const call = w.fake.calls[0]!;
-    expect([...keyPathsOf(JSON.parse(call.payload))].sort()).toEqual(Object.keys(ALLOWED_KEY_PATHS).sort());
-
-    const neverSent = ["sentinel-brand", "sentinel-shop", "sentinel-entry", "sentinel-shopping", TODAY, TOMORROW, "2026-03-09"];
-    for (const sentinel of neverSent) {
-      expect(call.instruction).not.toContain(sentinel);
-      expect(call.payload).not.toContain(sentinel);
-    }
-    expect(call.instruction).not.toContain("sentinel-notes");
-    expect(call.payload).toContain("sentinel-notes text");
-  });
-
   // cites: ADR-030/C-017
   it("sends the stored fixed instruction", async () => {
     const w = world();
