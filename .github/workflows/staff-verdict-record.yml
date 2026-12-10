@@ -43,10 +43,10 @@ env:
   STAFF_REPO: Diet-Companion/staff
   # Pinned staff commit for the recorder script, operators.yml, the identity list and the code lists. It
   # must ship harness/verdict_record.py.
-  STAFF_SHA: 4999c78c580a99d6a1bde1d5a6fd2b46030882e4
+  STAFF_SHA: 82c5fb95e6c5fada664bcfe49dab2d39a7f7134d
   # The record level's pin (templates/record-job.yml). Pin it to the same commit: the ledger schema and
   # record.py there must accept these records (verdict_by_id, source types, verdict_counts, the key skip).
-  RECORD_STAFF_SHA: 4999c78c580a99d6a1bde1d5a6fd2b46030882e4
+  RECORD_STAFF_SHA: 82c5fb95e6c5fada664bcfe49dab2d39a7f7134d
   RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
