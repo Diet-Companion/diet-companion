@@ -57,3 +57,12 @@ export {
   createAnthropicLookupProvider,
   type AnthropicLookupProviderOptions,
 } from "./anthropic-lookup.js";
+
+export {
+  COMPLETE_MAX_TOKENS,
+  createAnthropicCompleter,
+  type AnthropicCompleterOptions,
+  type CompleteOutcomeCode,
+  type CompleteProvider,
+  type CompleteResult,
+} from "./anthropic-complete.js";
