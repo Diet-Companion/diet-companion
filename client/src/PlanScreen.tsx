@@ -3,6 +3,7 @@ import { readReminders } from "./closeLogic";
 import { PlanView } from "./PlanView";
 import {
   changeAmount,
+  clearSuggest,
   openPlan,
   pickDish,
   removeEntry,
@@ -10,6 +11,7 @@ import {
   setEdit,
   setForm,
   submitEntry,
+  suggestTomorrow,
   type Catalogs,
   type Next,
   type PlanDeps,
@@ -29,6 +31,8 @@ export function PlanScreen(props: PlanScreenProps) {
   const { deps, onUnauthorized } = props;
   const [phase, setPhase] = useState<Phase>({ name: "loading" });
   const [busy, setBusy] = useState(false);
+  // True while a Suggest tomorrow request is pending: the call may take up to 60 seconds, there is no polling.
+  const [waiting, setWaiting] = useState(false);
   // Open days before each shown day, as the server sends them (REQ-011/AC-004). Never blocks planning.
   const [reminders, setReminders] = useState<Record<string, string[]>>({});
 
@@ -50,6 +54,14 @@ export function PlanScreen(props: PlanScreenProps) {
       return;
     }
     setPhase((p) => (p.name === "ready" ? { ...p, state: next.state } : p));
+  }
+
+  async function suggest() {
+    if (phase.name !== "ready" || busy) return;
+    setWaiting(true);
+    setPhase((p) => (p.name === "ready" ? { ...p, state: clearSuggest(p.state) } : p));
+    await run((s) => suggestTomorrow(deps, s));
+    setWaiting(false);
   }
 
   useEffect(() => {
@@ -75,6 +87,7 @@ export function PlanScreen(props: PlanScreenProps) {
         products={phase.catalogs.products}
         dishes={phase.catalogs.dishes}
         busy={busy}
+        waiting={waiting}
         reminders={reminders}
         onForm={(date, meal, values) =>
           setPhase((p) => (p.name === "ready" ? { ...p, state: setForm(p.state, date, meal, values) } : p))
@@ -87,6 +100,7 @@ export function PlanScreen(props: PlanScreenProps) {
           setPhase((p) => (p.name === "ready" ? { ...p, state: setDishPick(p.state, date, meal, dishId) } : p))
         }
         onDishAdd={(date, meal) => void run((s) => pickDish(deps, s, date, meal))}
+        onSuggest={() => void suggest()}
         onBack={props.onBack}
       />
     );

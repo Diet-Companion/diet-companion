@@ -1,6 +1,6 @@
-// IF-001@2.0.0 plan operations (REQ-013): getDayPlan, addPlanEntry, changePlanEntry, removePlanEntry,
-// addPlanDishProducts (a dish prefills product entries, ADR-025); getOpenDays for the close reminder (REQ-011).
-// Fetch and run id are injected.
+// IF-001@2.2.0 plan operations (REQ-013, REQ-024): getDayPlan, addPlanEntry, changePlanEntry, removePlanEntry,
+// addPlanDishProducts (a dish prefills product entries, ADR-025); getOpenDays for the close reminder (REQ-011);
+// suggestTomorrow (REQ-024). Fetch and run id are injected.
 // Types follow architecture/system/interfaces/IF-001/openapi-2.0.0.yaml.
 
 import type { FetchLike } from "./api";
@@ -24,6 +24,10 @@ export interface PlanEntry {
   dish: PlanSubject | null;
   grams: number | null;
   pieces: number | null;
+  /** Set by a suggestion (REQ-024). Parsed as false when the server sends nothing. */
+  suggested?: boolean;
+  /** The Owner changed the amount of a suggested entry. Parsed as false when the server sends nothing. */
+  edited?: boolean;
 }
 
 /** Whole-number totals of one meal, as the server sends them (ADR-021). Never computed in the client. */
@@ -131,6 +135,22 @@ export type OpenDaysResult =
   | { kind: "unauthorized" }
   | { kind: "failed"; message: string | null };
 
+/** The Suggestion of IF-001 2.2.0: tomorrow's plan as it is now, whether a proposal was applied, the notice flag. */
+export interface Suggestion {
+  plan: DaySheet;
+  applied: boolean;
+  nothing_bought_used: boolean;
+}
+
+/** The outcome of suggestTomorrow: 200, 409 day.closed, 502 suggestion.unavailable or suggestion.unusable, 401, other. */
+export type SuggestResult =
+  | { kind: "ok"; suggestion: Suggestion }
+  | { kind: "day_closed" }
+  | { kind: "unavailable" }
+  | { kind: "unusable" }
+  | { kind: "unauthorized" }
+  | { kind: "failed"; message: string | null };
+
 export interface PlanApi {
   getDayPlan(date: string): Promise<DayResult>;
   addPlanEntry(date: string, input: NewEntryInput): Promise<EntryResult>;
@@ -144,6 +164,11 @@ export interface PlanOpenApi {
 
 export interface PlanDishApi {
   addPlanDishProducts(date: string, input: DishPickInput): Promise<DishPickResult<PlanEntry>>;
+}
+
+export interface PlanSuggestApi {
+  /** POST /plan/suggestions/tomorrow, no body. The call is synchronous and may take up to 60 seconds. */
+  suggestTomorrow(): Promise<SuggestResult>;
 }
 
 export function isRecord(x: unknown): x is Record<string, unknown> {
@@ -170,7 +195,16 @@ export function parseEntry(raw: unknown): PlanEntry | null {
   const product = parseSubject(raw.product);
   const dish = parseSubject(raw.dish);
   if (product === undefined || dish === undefined) return null;
-  return { id: raw.id, meal: raw.meal, product, dish, grams: amountOf(raw.grams), pieces: amountOf(raw.pieces) };
+  return {
+    id: raw.id,
+    meal: raw.meal,
+    product,
+    dish,
+    grams: amountOf(raw.grams),
+    pieces: amountOf(raw.pieces),
+    suggested: raw.suggested === true,
+    edited: raw.edited === true,
+  };
 }
 
 /** The entries of an EntryList body, in the order sent; null when the body is not one. */
@@ -264,6 +298,13 @@ function parseSheet(raw: unknown): DaySheet | null {
   };
 }
 
+// The Suggestion body: the plan as a DaySheet, applied and nothing_bought_used; null when it is not one.
+function parseSuggestion(raw: unknown): Suggestion | null {
+  if (!isRecord(raw) || typeof raw.applied !== "boolean" || typeof raw.nothing_bought_used !== "boolean") return null;
+  const plan = parseSheet(raw.plan);
+  return plan ? { plan, applied: raw.applied, nothing_bought_used: raw.nothing_bought_used } : null;
+}
+
 // The dates of an OpenDays body, in the order sent; null when the body is not one.
 function parseOpenDays(raw: unknown): string[] | null {
   if (!isRecord(raw) || !Array.isArray(raw.days)) return null;
@@ -281,7 +322,10 @@ export function refusal(status: number, body: unknown): PlanError | null {
   return { code: body.code, reasons, message: messageOf(body) };
 }
 
-export function createPlanApi(fetchFn: FetchLike, newRunId: () => string): PlanApi & PlanOpenApi & PlanDishApi {
+export function createPlanApi(
+  fetchFn: FetchLike,
+  newRunId: () => string,
+): PlanApi & PlanOpenApi & PlanDishApi & PlanSuggestApi {
   async function send(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown } | null> {
     try {
       const headers: Record<string, string> = { "X-Run-Id": newRunId() };
@@ -364,6 +408,22 @@ export function createPlanApi(fetchFn: FetchLike, newRunId: () => string): PlanA
       if (r.status === 401) return { kind: "unauthorized" };
       const days = r.status === 200 ? parseOpenDays(r.body) : null;
       return days ? { kind: "ok", days } : { kind: "failed", message: messageOf(r.body) };
+    },
+
+    // No body (REQ-024). 200 is the Suggestion; 409 day.closed and 502 suggestion.* are told apart by their code.
+    async suggestTomorrow() {
+      const r = await send("POST", "/plan/suggestions/tomorrow");
+      if (!r) return { kind: "failed", message: null };
+      if (r.status === 401) return { kind: "unauthorized" };
+      if (r.status === 200) {
+        const suggestion = parseSuggestion(r.body);
+        return suggestion ? { kind: "ok", suggestion } : { kind: "failed", message: null };
+      }
+      const code = isRecord(r.body) && typeof r.body.code === "string" ? r.body.code : null;
+      if (r.status === 409 && code === "day.closed") return { kind: "day_closed" };
+      if (r.status === 502 && code === "suggestion.unavailable") return { kind: "unavailable" };
+      if (r.status === 502 && code === "suggestion.unusable") return { kind: "unusable" };
+      return { kind: "failed", message: messageOf(r.body) };
     },
   };
 }
