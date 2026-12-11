@@ -10,6 +10,8 @@ areas:
     paths: [requirements/measurements/**, knowledge/rules/measurements/**, architecture/measurements/**]
   shopping:       # the Saturday plan for the coming week, grouped by shop
     paths: [requirements/shopping/**, knowledge/rules/shopping/**, architecture/shopping/**]
+  assistant:      # talking to the app: the conversation, its actions on journal, plan and catalog, and its memory
+    paths: [requirements/assistant/**, knowledge/rules/assistant/**, architecture/assistant/**]
   system:         # cross-area architecture (S-ARCH-013) and all product code (ADR-009, .staff/code.yml)
     paths: [architecture/system/**, architecture/overview.md,
             client/**, backend/**, label-reader/**, tests/**, package.json, package-lock.json, tsconfig.base.json,

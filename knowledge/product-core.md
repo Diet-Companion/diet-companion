@@ -3,7 +3,7 @@
 > **Human-owned (S-GEN-018).** Written from the operator's vision statement of 2026-11-21. The journeys, glossary and priorities are the operator's words; invariants and details are confirmed later through the Analyst's kickoff questions and the ready gates.
 
 ## Vision
-Replace today's manual routine, a nutrient spreadsheet plus a Claude chat that does the arithmetic and looks up missing labels, with one personal app on the phone. Each day is planned, then logged, then compared against target ranges; each Saturday the week's shopping is planned by shop and the body is measured. Adding a product or saving a repeat dish should typically take under 5 minutes: a typical time, not a hard limit (INT-001#T317/T318, Q-012, Q-015).
+Replace today's manual routine, a nutrient spreadsheet plus a Claude chat that does the arithmetic and looks up missing labels, with one personal app on the phone that the Owner mostly talks to: a conversation logs what was eaten, plans the day, answers questions about it and adds products, and the screens stay for checking and fixing. The assistant remembers what the Owner told it in earlier conversations. Each day is planned, then logged, then compared against target ranges; each Saturday the week's shopping is planned by shop and the body is measured. Adding a product or saving a repeat dish should typically take under 5 minutes: a typical time, not a hard limit (INT-001#T317/T318, Q-012, Q-015).
 
 There are no forbidden products. Any product may be eaten; the only rule is that each day's totals fit inside the daily target ranges.
 
@@ -21,6 +21,7 @@ There are no forbidden products. Any product may be eaten; the only rule is that
 3. **Keep the catalog.** Add products, with nutrients and shop, from a photo of the label, or by looking the values up when there is no label. Save repeat dishes, built from products, so they can be planned and logged in one step.
 4. **Plan the week's shopping.** Every Saturday morning, plan the products to buy for the coming week, grouped by shop.
 5. **Measure.** Every Saturday, record body measurements and see the trend over the weeks.
+6. **Talk to the app.** Do journeys 1 to 3 by conversation: describe a meal and its amounts to log it, ask for a plan for today or tomorrow and adjust it by talking, ask how the day stands, and name a new product to have it added. The assistant saves at once and says what it saved; anything it saved can be undone or fixed. It keeps what it learned about the Owner as memories the Owner can see, edit and delete.
 
 ## Glossary
 - **Product**: a food with its nutrient values (calories, fat, protein and others) and the shop it is bought in. Nutrient values are per 100 g, as labels print them (Diet-Companion/diet-companion#37 comment 7126210508).
@@ -34,13 +35,15 @@ There are no forbidden products. Any product may be eaten; the only rule is that
 - **Closed day**: a day the Owner has confirmed as finished, which may be before the day ends. A closed day is past and never changes; a day that isn't closed can still be edited. Today and the next day can be planned whether or not earlier days are closed (R-013).
 - **Weekly shopping plan**: the products to buy for the coming week, grouped by shop.
 - **Measurement**: a dated set of body measurements, taken weekly.
+- **Assistant**: the part of the app the Owner talks to; it acts on the journal, the plan and the catalog through the same rules as the screens.
+- **Memory**: a short fact the assistant learned from the Owner in a conversation and keeps for later ones; separate from the planning notes, which the Owner writes.
 
 ## Not in scope (for now)
 - Catalog: nothing excluded (INT-001#T321/T322).
 - Targets: ranges for nutrients other than calories, protein and fat; a salt range may come later (INT-002#T59/T60).
 
 ## Constraints
-- **Running cost**: hosting, database and the label-recognition API together stay under $25 per month (Diet-Companion/diet-companion#37 comment 7126210508).
+- **Running cost**: hosting, database and all model calls (label recognition, lookup, suggestions and the assistant) together stay under $50 per month; raised from $25 on 2026-12-11 for the assistant (Diet-Companion/diet-companion#37 comment 7126210508).
 
 ## Invariants
 _None confirmed yet._
