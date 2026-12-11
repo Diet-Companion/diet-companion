@@ -43,7 +43,8 @@ There are no forbidden products. Any product may be eaten; the only rule is that
 - Targets: ranges for nutrients other than calories, protein and fat; a salt range may come later (INT-002#T59/T60).
 
 ## Constraints
-- **Running cost**: hosting, database and all model calls (label recognition, lookup, suggestions and the assistant) together stay under $50 per month; raised from $25 on 2026-12-11 for the assistant (Diet-Companion/diet-companion#37 comment 7126210508).
+- **Running cost**: hosting and the database stay under $50 per month (Diet-Companion/diet-companion#37 comment 7126210508; raised from $25 on 2026-12-11).
+- **Model spend**: all the app's model calls (label recognition, lookup, suggestions and the assistant) share the Owner's Anthropic API allowance of $100 per month; the app warns at $80 and stops model calls at $95 until the next month, while the screens keep working (INT-005#T24, INT-005#T26, INT-005#T28).
 
 ## Invariants
 _None confirmed yet._
