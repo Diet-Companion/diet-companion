@@ -1,13 +1,14 @@
 import type { ConversationProvider } from "@diet-companion/label-reader";
 import type { FastifyInstance } from "fastify";
 import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
+import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
-import type { ConversationStore } from "./conversation-store.js";
+import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import { MessageTransaction } from "./message-transaction.js";
 import { runTool } from "./tools.js";
 
-/** Dependencies of sendAssistantMessage (CMP-002, IF-001@2.3.0). */
+/** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
 export interface AssistantRouteDeps extends PlanRouteDeps {
   /** The conversation seam (ADR-044/C-008). Absent: a message fails with assistant.unavailable. */
   provider?: ConversationProvider;
@@ -39,6 +40,18 @@ function safeToken(value: unknown): string | undefined {
   return typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : undefined;
 }
 
+/** One message of AssistantConversation (IF-001@2.3.0 AssistantMessage). */
+function toMessage(turn: StoredTurn) {
+  return {
+    id: turn.id,
+    role: turn.role,
+    text: turn.text,
+    created_at: turn.created_at.toISOString(),
+    outcome: turn.outcome,
+    screen_ref: turn.screen_ref,
+  };
+}
+
 /** Commits after a usable final answer and rolls back on anything else. A commit that throws is a save failure. */
 async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopResult> {
   if (!result.ok) {
@@ -53,9 +66,34 @@ async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopR
   }
 }
 
-/** IF-001@2.3.0 sendAssistantMessage. Check order: owner, body, then the message. */
+/** IF-001@2.3.0 sendAssistantMessage and the two history reads. Check order of a send: owner, body, then the message. */
 export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRouteDeps): void {
   const clock = deps.clock ?? ((): Date => new Date());
+
+  // listAssistantConversations: every stored day, newest first. Never deletes (ADR-043/C-002).
+  app.get("/assistant/conversations", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) {
+      return sendError(request, reply, 401, "auth.required", "No valid Owner session.");
+    }
+    return reply.code(200).send({ items: await deps.conversations.listDays() });
+  });
+
+  // getAssistantConversation: one day's messages in order. Never deletes (ADR-043/C-002).
+  app.get<{ Params: { date: string } }>("/assistant/conversations/:date", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) {
+      return sendError(request, reply, 401, "auth.required", "No valid Owner session.");
+    }
+    const date = request.params.date;
+    if (!isCalendarDate(date)) {
+      return sendError(request, reply, 400, "request.invalid", "The date must be a valid calendar date, YYYY-MM-DD.");
+    }
+    const turns = await deps.conversations.turnsOf(date);
+    if (turns.length === 0) {
+      return sendError(request, reply, 404, "assistant.conversation_not_found", "No conversation is stored for this day.");
+    }
+    return reply.code(200).send({ date, messages: turns.map(toMessage) });
+  });
+
   app.post("/assistant/messages", async (request, reply) => {
     if (!(await requireOwner(deps, request))) {
       return sendError(request, reply, 401, "auth.required", "No valid Owner session.");

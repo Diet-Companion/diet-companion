@@ -6,6 +6,7 @@ import {
   createAnthropicLookupProvider,
 } from "@diet-companion/label-reader";
 import pg from "pg";
+import { PostgresConversationStore } from "./assistant/postgres-conversation-store.js";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
 import { PostgresBalanceStore } from "./postgres-balance-store.js";
@@ -67,6 +68,7 @@ async function main(): Promise<void> {
     balanceStore: new PostgresBalanceStore(pool),
     planningNotesStore: new PostgresPlanningNotesStore(pool),
     shoppingPlanStore: new PostgresShoppingPlanStore(pool, randomUUID),
+    conversationStore: new PostgresConversationStore(pool, randomUUID),
     shopOrder: () => readShopOrder(pool),
     timeZone,
     auth: {
