@@ -20,7 +20,7 @@ interface Row {
 /** A fake PlanStore (and DayCloser) for unit tests. It follows the contract of PlanStore, including the rollback on a throw. */
 export class InMemoryPlanStore implements PlanStore, DayCloser {
   private rows: Row[] = [];
-  /** The suggested_entries rows: entry id to edited. Replaced, never edited in place, so a snapshot is the old map. */
+  /** The suggested_entries rows: entry id to edited. Replaced, never edited in place. */
   private tracking: ReadonlyMap<string, boolean> = new Map();
   private readonly days = new Map<string, { closed_at: Date | null }>();
   private readonly ranges = new Map<string, DayRange[]>();
@@ -87,32 +87,47 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
 
   async mutate<T>(day: string, _at: Date, work: (tx: PlanTx) => Promise<T>, kind: EntryKind = "plan"): Promise<T> {
     if (this.days.get(day)?.closed_at != null) throw new DayClosedError();
-    const before = this.rows;
-    const trackingBefore = this.tracking;
+    // Every write of this change records its own undo step. A throw runs them in reverse, so a write that another change
+    // made while this one was waiting (a screen entry during an assistant message) stays.
+    const undo: Array<() => void> = [];
     const hadDay = this.days.has(day);
     if (!hadDay) this.days.set(day, { closed_at: null });
     try {
-      return await work(this.tx(day, kind));
+      return await work(this.tx(day, kind, undo));
     } catch (error) {
-      // Rows and tracking are replaced, never edited in place, so the old values are a full snapshot.
-      this.rows = before;
-      this.tracking = trackingBefore;
-      if (!hadDay) this.days.delete(day);
+      for (const step of undo.reverse()) step();
+      if (!hadDay && this.days.get(day)?.closed_at == null && !this.rows.some((r) => r.day === day)) {
+        this.days.delete(day);
+      }
       throw error;
     }
   }
 
-  private tx(day: string, kind: EntryKind): PlanTx {
+  private tx(day: string, kind: EntryKind, undo: Array<() => void>): PlanTx {
     const own = (r: Row): boolean => r.day === day && r.kind === kind;
-    const track = (id: string, edited: boolean): void => {
-      this.tracking = new Map(this.tracking).set(id, edited);
+    const track = (id: string, value: boolean | undefined): void => {
+      const previous = this.tracking.get(id);
+      undo.push(() => {
+        const restored = new Map(this.tracking);
+        if (previous === undefined) restored.delete(id);
+        else restored.set(id, previous);
+        this.tracking = restored;
+      });
+      const next = new Map(this.tracking);
+      if (value === undefined) next.delete(id);
+      else next.set(id, value);
+      this.tracking = next;
     };
     const tx: PlanTx = {
       add: async (entry: NewStoredEntry): Promise<StoredEntry> => {
         const same = this.rows.filter((r) => own(r) && r.entry.meal === entry.meal);
         const position = same.reduce((max, r) => Math.max(max, r.entry.position + 1), 0);
         const saved: StoredEntry = { ...entry, id: this.newId(), position };
-        this.rows = [...this.rows, { day, kind, entry: saved }];
+        const row: Row = { day, kind, entry: saved };
+        this.rows = [...this.rows, row];
+        undo.push(() => {
+          this.rows = this.rows.filter((r) => r !== row);
+        });
         return saved;
       },
       addSuggested: async (entry: NewStoredEntry): Promise<StoredEntry> => {
@@ -126,7 +141,11 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
         const found = this.rows.find((r) => own(r) && r.entry.id === id);
         if (!found) return undefined;
         const changed: StoredEntry = { ...found.entry, grams: amount.grams, pieces: amount.pieces };
-        this.rows = this.rows.map((r) => (r === found ? { day, kind, entry: changed } : r));
+        const next: Row = { day, kind, entry: changed };
+        this.rows = this.rows.map((r) => (r === found ? next : r));
+        undo.push(() => {
+          this.rows = this.rows.map((r) => (r === next ? found : r));
+        });
         if (this.tracking.has(id)) track(id, true);
         return changed;
       },
@@ -134,11 +153,10 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
         const found = this.rows.find((r) => own(r) && r.entry.id === id);
         if (!found) return false;
         this.rows = this.rows.filter((r) => r !== found);
-        if (this.tracking.has(id)) {
-          const next = new Map(this.tracking);
-          next.delete(id);
-          this.tracking = next;
-        }
+        undo.push(() => {
+          this.rows = [...this.rows, found];
+        });
+        if (this.tracking.has(id)) track(id, undefined);
         return true;
       },
       list: async (meal: Meal, other: EntryKind = kind): Promise<StoredEntry[]> =>

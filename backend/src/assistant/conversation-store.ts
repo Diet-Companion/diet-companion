@@ -1,0 +1,67 @@
+/** One stored turn of a day's conversation (ADR-043/C-001 shape: sequence, role, content, outcome code). */
+export interface StoredTurn {
+  id: string;
+  sequence: number;
+  role: "owner" | "assistant";
+  text: string;
+  outcome: string | null;
+  screen_ref: string | null;
+  created_at: Date;
+}
+
+/**
+ * The conversation storage seam (ADR-043, ADR-034/C-013). The Owner message and its completed reply are stored together,
+ * in their own step after the outcome. A failed message is never passed here.
+ */
+export interface ConversationStore {
+  /** The turns of the conversation of a day, in order. A day with none gives an empty list. */
+  turnsOf(day: string): Promise<StoredTurn[]>;
+  /** Stores the Owner message and the reply; gives the reply's number in the day's conversation, from 1. */
+  append(
+    day: string,
+    owner: { text: string; at: Date },
+    reply: { text: string; outcome: string; screen_ref: string | null; at: Date },
+  ): Promise<{ replyNumber: number }>;
+}
+
+/** The in-memory conversation store: today's conversation by date (slice 1b). */
+export class InMemoryConversationStore implements ConversationStore {
+  private readonly days = new Map<string, readonly StoredTurn[]>();
+
+  constructor(private readonly newId: () => string) {}
+
+  async turnsOf(day: string): Promise<StoredTurn[]> {
+    return [...(this.days.get(day) ?? [])];
+  }
+
+  async append(
+    day: string,
+    owner: { text: string; at: Date },
+    reply: { text: string; outcome: string; screen_ref: string | null; at: Date },
+  ): Promise<{ replyNumber: number }> {
+    const turns = this.days.get(day) ?? [];
+    const next: StoredTurn[] = [
+      ...turns,
+      {
+        id: this.newId(),
+        sequence: turns.length + 1,
+        role: "owner",
+        text: owner.text,
+        outcome: null,
+        screen_ref: null,
+        created_at: owner.at,
+      },
+      {
+        id: this.newId(),
+        sequence: turns.length + 2,
+        role: "assistant",
+        text: reply.text,
+        outcome: reply.outcome,
+        screen_ref: reply.screen_ref,
+        created_at: reply.at,
+      },
+    ];
+    this.days.set(day, next);
+    return { replyNumber: next.filter((turn) => turn.role === "assistant").length };
+  }
+}
