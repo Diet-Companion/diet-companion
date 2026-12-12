@@ -7,12 +7,40 @@ import type {
   ConverseResult,
   ConverseUsage,
 } from "./anthropic-converse.js";
-import type { LookupValues, ProductLookupProvider } from "./index.js";
+import { DEFAULT_MODEL } from "./anthropic-provider.js";
+import type { LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "./index.js";
+import { BudgetStoppedError, type ModelUsage, type SpendMeter } from "./spend-meter.js";
 
 /**
  * The testing entry (ADR-022/C-003, ADR-030/C-011). The production entry (index.ts) never imports this file, and no
  * environment setting selects the fake in production.
  */
+
+/**
+ * How a fake reports spend (ADR-035/C-021): through the meter, as the real providers do. `usage` is what each
+ * successful fake call reports (counts left out are 0). A call that fails reports nothing.
+ */
+export interface FakeSpendOptions {
+  meter?: SpendMeter;
+  usage?: Partial<ConverseUsage>;
+  /** Default DEFAULT_MODEL. */
+  model?: string;
+}
+
+function usageOf(model: string, usage: Partial<ConverseUsage> | undefined): ModelUsage {
+  return {
+    model,
+    inputTokens: usage?.inputTokens ?? 0,
+    outputTokens: usage?.outputTokens ?? 0,
+    cacheReadInputTokens: usage?.cacheReadInputTokens ?? 0,
+    cacheCreationInputTokens: usage?.cacheCreationInputTokens ?? 0,
+  };
+}
+
+async function report(spend: FakeSpendOptions): Promise<void> {
+  if (spend.meter === undefined) return;
+  await spend.meter.record(usageOf(spend.model ?? DEFAULT_MODEL, spend.usage));
+}
 
 /** What the fake answers for a name: the values found (keys left out are not found), or an error to throw. */
 export type FakeLookupResult = Partial<LookupValues> | Error;
@@ -36,7 +64,10 @@ function key(name: string): string {
  * values, with null for keys left out (all values, some missing, or none with `{}`), or throws its Error.
  * A name that is not scripted finds nothing.
  */
-export function createFakeLookupProvider(script: Readonly<Record<string, FakeLookupResult>> = {}): FakeLookupProvider {
+export function createFakeLookupProvider(
+  script: Readonly<Record<string, FakeLookupResult>> = {},
+  spend: FakeSpendOptions = {},
+): FakeLookupProvider {
   const scripted = new Map<string, FakeLookupResult>();
   for (const [name, result] of Object.entries(script)) scripted.set(key(name), result);
   const calls: FakeLookupCall[] = [];
@@ -46,6 +77,7 @@ export function createFakeLookupProvider(script: Readonly<Record<string, FakeLoo
       calls.push(runId === undefined ? { name } : { name, runId });
       const result = scripted.get(key(name)) ?? {};
       if (result instanceof Error) throw result;
+      await report(spend);
       return {
         calories: result.calories ?? null,
         protein: result.protein ?? null,
@@ -54,6 +86,43 @@ export function createFakeLookupProvider(script: Readonly<Record<string, FakeLoo
         sugars: result.sugars ?? null,
         fibre: result.fibre ?? null,
         salt: result.salt ?? null,
+      };
+    },
+  };
+}
+
+/** What the label fake answers: the values read (keys left out are null), or an error to throw. */
+export type FakeLabelResult = Partial<LabelValues> | Error;
+
+export interface FakeLabelProvider extends LabelProvider {
+  /** Every call received, in order: the run id only, never the photo. */
+  readonly calls: ReadonlyArray<{ runId?: string }>;
+}
+
+/**
+ * A label provider double. Answers are returned in order and the last one repeats. With no script it reads nothing
+ * (all values null). A scripted Error is thrown and reports no spend.
+ */
+export function createFakeLabelProvider(
+  script: readonly FakeLabelResult[] = [],
+  spend: FakeSpendOptions = {},
+): FakeLabelProvider {
+  const answers: readonly FakeLabelResult[] = script.length > 0 ? script : [{}];
+  const calls: Array<{ runId?: string }> = [];
+  return {
+    calls,
+    async readLabel(_photo: Uint8Array, runId?: string): Promise<LabelValues> {
+      calls.push(runId === undefined ? {} : { runId });
+      const answer = answers[Math.min(calls.length - 1, answers.length - 1)]!;
+      if (answer instanceof Error) throw answer;
+      await report(spend);
+      return {
+        name: answer.name ?? null,
+        shop: answer.shop ?? null,
+        calories: answer.calories ?? null,
+        protein: answer.protein ?? null,
+        fat: answer.fat ?? null,
+        brand: answer.brand ?? null,
       };
     },
   };
@@ -78,7 +147,10 @@ export interface FakeCompleter extends CompleteProvider {
  * A complete() double. Answers are returned in order and the last one repeats. With no script it answers the
  * text "{}". It never reads or changes the instruction or the payload.
  */
-export function createFakeCompleter(script: readonly FakeCompleteAnswer[] = []): FakeCompleter {
+export function createFakeCompleter(
+  script: readonly FakeCompleteAnswer[] = [],
+  spend: FakeSpendOptions = {},
+): FakeCompleter {
   const answers: readonly FakeCompleteAnswer[] = script.length > 0 ? script : [{ text: "{}" }];
   const calls: FakeCompleteCall[] = [];
   return {
@@ -87,6 +159,7 @@ export function createFakeCompleter(script: readonly FakeCompleteAnswer[] = []):
       calls.push(runId === undefined ? { instruction, payload, deadlineMs } : { instruction, payload, runId, deadlineMs });
       const answer = answers[Math.min(calls.length - 1, answers.length - 1)]!;
       if ("code" in answer) return { ok: false, code: answer.code };
+      await report(spend);
       return { ok: true, text: answer.text, stopReason: answer.stopReason ?? "end_turn" };
     },
   };
@@ -140,23 +213,38 @@ function toResult(answer: FakeConverseAnswer): ConverseResult {
 /**
  * A converse() double (ADR-044/C-008). Turns play in order, one per call. It records every request as received
  * and never reads or changes it. A call after the script is used up throws, so a second request cannot pass unseen.
+ * With a meter it behaves as the real call does (ADR-035/C-021): allow() first, a refusal throws BudgetStoppedError
+ * and plays no turn, and a reply reports its usage. A call that gets no reply reports nothing.
  */
-export function createFakeConversation(script: readonly FakeConverseTurn[] = []): FakeConversation {
+export function createFakeConversation(
+  script: readonly FakeConverseTurn[] = [],
+  spend: Pick<FakeSpendOptions, "meter" | "model"> = {},
+): FakeConversation {
   const calls: FakeConverseCall[] = [];
   const held: Array<(result: ConverseResult) => void> = [];
+  function play(request: ConverseRequest, runId: string | undefined, deadlineMs: number): Promise<ConverseResult> {
+    calls.push(runId === undefined ? { request, deadlineMs } : { request, runId, deadlineMs });
+    const turn = script[calls.length - 1];
+    if (turn === undefined) return Promise.reject(new Error("fake conversation: no scripted turn left"));
+    if ("never" in turn) return new Promise<ConverseResult>(() => undefined);
+    if ("held" in turn) {
+      return new Promise<ConverseResult>((resolve) => {
+        held.push(resolve);
+      });
+    }
+    return Promise.resolve(toResult(turn));
+  }
+  const { meter } = spend;
   return {
     calls,
     converse(request, runId, deadlineMs): Promise<ConverseResult> {
-      calls.push(runId === undefined ? { request, deadlineMs } : { request, runId, deadlineMs });
-      const turn = script[calls.length - 1];
-      if (turn === undefined) return Promise.reject(new Error("fake conversation: no scripted turn left"));
-      if ("never" in turn) return new Promise<ConverseResult>(() => undefined);
-      if ("held" in turn) {
-        return new Promise<ConverseResult>((resolve) => {
-          held.push(resolve);
-        });
-      }
-      return Promise.resolve(toResult(turn));
+      if (meter === undefined) return play(request, runId, deadlineMs);
+      return meter.allow().then(async (allowed) => {
+        if (!allowed) throw new BudgetStoppedError();
+        const result = await play(request, runId, deadlineMs);
+        if (result.ok) await meter.record({ model: spend.model ?? DEFAULT_MODEL, ...result.usage });
+        return result;
+      });
     },
     release(answer): void {
       const resolve = held.shift();

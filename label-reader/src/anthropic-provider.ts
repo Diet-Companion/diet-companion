@@ -1,4 +1,5 @@
 import type { LabelProvider, LabelValues } from "./index.js";
+import { recordReply, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -62,6 +63,8 @@ export interface AnthropicLabelProviderOptions {
    * never the photo, the key, the request body or the provider's message.
    */
   log?: (message: string) => void;
+  /** Receives the usage of every call that got a reply (ADR-035/C-021). The production entry always passes it. */
+  meter?: SpendMeter;
 }
 
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
@@ -238,7 +241,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
   const send: FetchLike = options.fetchFn ?? fetch;
   const log = options.log ?? (() => undefined);
 
-  async function read(photo: Uint8Array): Promise<LabelValues> {
+  async function read(photo: Uint8Array, id: string): Promise<LabelValues> {
     const mediaType = sniffMediaType(photo);
     if (!mediaType) throw new LabelProviderError("provider.photo_type", "The photo is not a supported image type.");
     // Structured output, not forced tool use: this model family answers a forced tool_choice with a 400.
@@ -285,6 +288,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
       if (isTimeout(error)) throw new LabelProviderError("provider.timeout", "The provider call timed out.");
       throw new LabelProviderError("provider.unreachable", "The provider reply could not be read.");
     }
+    await recordReply(options.meter, model, text, () => log(`spend.record run_id=${id} outcome=spend.record_failed`));
     return checkValues(extractLabelJson(text));
   }
 
@@ -292,7 +296,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
     async readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues> {
       const id = runId ?? "none";
       try {
-        const values = await read(photo);
+        const values = await read(photo, id);
         log(`label.read run_id=${id} outcome=ok`);
         return values;
       } catch (error) {

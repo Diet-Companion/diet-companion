@@ -6,6 +6,7 @@ import {
   type ProviderHttpDetail,
 } from "./anthropic-provider.js";
 import type { LookupValues, ProductLookupProvider } from "./index.js";
+import { recordReply, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -29,6 +30,8 @@ export interface AnthropicLookupProviderOptions {
    * never the name, the key, the request body or the provider's reply (ADR-022/C-002).
    */
   log?: (message: string) => void;
+  /** Receives the usage of every call that got a reply (ADR-035/C-021). The production entry always passes it. */
+  meter?: SpendMeter;
 }
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
@@ -152,7 +155,7 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
   const send: FetchLike = options.fetchFn ?? fetch;
   const log = options.log ?? (() => undefined);
 
-  async function search(name: string): Promise<LookupValues> {
+  async function search(name: string, id: string): Promise<LookupValues> {
     // Same request conventions as label reading: no temperature, top_p or top_k, no thinking type "disabled".
     const body = JSON.stringify({
       model,
@@ -188,6 +191,7 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
       if (isTimeout(error)) throw new LabelProviderError("provider.timeout", "The provider call timed out.");
       throw new LabelProviderError("provider.unreachable", "The provider reply could not be read.");
     }
+    await recordReply(options.meter, model, text, () => log(`spend.record run_id=${id} outcome=spend.record_failed`));
     return checkValues(extractLookupJson(text));
   }
 
@@ -195,7 +199,7 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
     async lookupProduct(name: string, runId?: string): Promise<LookupValues> {
       const id = safeToken(runId) ?? "none";
       try {
-        const values = await search(name.trim());
+        const values = await search(name.trim(), id);
         log(`product.lookup run_id=${id} outcome=ok`);
         return values;
       } catch (error) {

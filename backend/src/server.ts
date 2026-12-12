@@ -19,6 +19,9 @@ import { PostgresProductStore } from "./postgres-store.js";
 import { PostgresShoppingPlanStore } from "./postgres-shopping-plan-store.js";
 import { PostgresTargetStore } from "./postgres-target-store.js";
 import { parseServerConfig } from "./server-config.js";
+import { loadPriceTable } from "./spend/prices.js";
+import { PostgresSpendStore } from "./spend/postgres-spend-store.js";
+import { SpendMeter } from "./spend/spend-meter.js";
 import { registerClient } from "./static.js";
 import { parseOwnerTimeZone } from "./today.js";
 
@@ -27,6 +30,9 @@ async function main(): Promise<void> {
   const config = parseServerConfig(process.env);
   // Refuses to start when OWNER_TIME_ZONE is missing or not a valid IANA zone (ADR-016/C-002).
   const timeZone = parseOwnerTimeZone(process.env);
+  // With ANTHROPIC_API_KEY set, refuses to start when MODEL_PRICES is missing or invalid, or lacks the configured
+  // model (ADR-035/C-025). The error names the variable only.
+  const prices = loadPriceTable(process.env);
 
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   // An idle client can fail (for example a restart of the database); log the message only, never connection details.
@@ -36,11 +42,21 @@ async function main(): Promise<void> {
 
   // The Claude provider (ADR-005) is used only when the key is set; the key is never logged.
   const providerKey = process.env.ANTHROPIC_API_KEY?.trim();
+  // The spend meter counts every provider's calls (ADR-035/C-021). Its clock is the system clock, set only here.
+  const meter = prices
+    ? new SpendMeter({
+        store: new PostgresSpendStore(pool, timeZone),
+        prices,
+        clock: () => new Date(),
+        newId: randomUUID,
+      })
+    : undefined;
   const labelProvider = providerKey
     ? createAnthropicLabelProvider({
         apiKey: providerKey,
         model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
         log: (message: string) => console.log(message),
+        meter,
       })
     : undefined;
   // The lookup (ADR-022) uses the same key and model family. Only run id and outcome codes are logged.
@@ -49,6 +65,7 @@ async function main(): Promise<void> {
         apiKey: providerKey,
         model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
         log: (message: string) => console.log(message),
+        meter,
       })
     : undefined;
   // The complete() seam for Suggest tomorrow (ADR-030/C-011) uses the same key and model setting. Only run id and
@@ -58,11 +75,12 @@ async function main(): Promise<void> {
         apiKey: providerKey,
         model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
         log: (message: string) => console.log(message),
+        meter,
       })
     : undefined;
   // The conversation call of the assistant (ADR-044/C-009) uses the same key and model setting. Only run id and
   // outcome codes are logged.
-  const conversationProvider = createConversationProvider(process.env, (message: string) => console.log(message));
+  const conversationProvider = createConversationProvider(process.env, (message: string) => console.log(message), meter);
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),

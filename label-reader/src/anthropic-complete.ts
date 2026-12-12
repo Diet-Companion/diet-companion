@@ -1,4 +1,5 @@
 import { DEFAULT_MODEL, type FetchLike, type FetchResponse } from "./anthropic-provider.js";
+import { recordReply, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -35,6 +36,8 @@ export interface AnthropicCompleterOptions {
   fetchFn?: FetchLike;
   /** Receives one line per call: the run id and an outcome code only (ADR-030/C-012). */
   log?: (message: string) => void;
+  /** Receives the usage of every call that got a reply (ADR-035/C-021). The production entry always passes it. */
+  meter?: SpendMeter;
 }
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
@@ -91,7 +94,7 @@ export function createAnthropicCompleter(options: AnthropicCompleterOptions): Co
   const send: FetchLike = options.fetchFn ?? fetch;
   const log = options.log ?? (() => undefined);
 
-  async function attempt(instruction: string, payload: string, deadlineMs: number): Promise<CompleteResult> {
+  async function attempt(instruction: string, payload: string, deadlineMs: number, id: string): Promise<CompleteResult> {
     if (typeof options.apiKey !== "string" || options.apiKey.trim() === "") return fail("provider.config");
     if (typeof deadlineMs !== "number" || !Number.isFinite(deadlineMs) || deadlineMs <= 0) {
       return fail("provider.timeout");
@@ -125,13 +128,14 @@ export function createAnthropicCompleter(options: AnthropicCompleterOptions): Co
     } catch (error) {
       return fail(isTimeout(error) ? "provider.timeout" : "provider.unreachable");
     }
+    await recordReply(options.meter, model, raw, () => log(`spend.record run_id=${id} outcome=spend.record_failed`));
     return readReply(raw);
   }
 
   return {
     async complete(instruction, payload, runId, deadlineMs): Promise<CompleteResult> {
       const id = safeToken(runId) ?? "none";
-      const result = await attempt(instruction, payload, deadlineMs);
+      const result = await attempt(instruction, payload, deadlineMs, id);
       log(`complete run_id=${id} outcome=${result.ok ? "ok" : result.code}`);
       return result;
     },

@@ -78,3 +78,5 @@ export {
   type ConverseResult,
   type ConverseUsage,
 } from "./anthropic-converse.js";
+
+export { BudgetStoppedError, recordReply, type ModelUsage, type SpendMeter } from "./spend-meter.js";
