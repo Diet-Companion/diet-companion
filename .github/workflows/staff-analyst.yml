@@ -28,7 +28,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: be3e86cd6d47af03b303efe4a25084b11f277b9c
+  STAFF_SHA: d777e2f0494b6d4862c3dec494a2f878fee0ab9f
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -113,6 +113,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10      # inside the S-BA-038 cap of 20 minutes
     permissions:
+      actions: read          # earlier runs' artifacts: the drafts the state names (S-BA-060)
       contents: read
       issues: read
     outputs:
@@ -178,7 +179,19 @@ jobs:
             --bot-login "$ANALYST_BOT_LOGIN" \
             --run-id "$RUN_ID" \
             --product-core knowledge/product-core.md --product-core-exists "$core" \
+            --state --facts-out "$WORK/input/facts.json" --whole-out "$WORK/input/input-whole.json" \
             --out "$WORK/input/input.json"
+          # The state (S-GEN-082, S-BA-060): the run reads the latest valid state comment and the comments
+          # after it, and its unmerged drafts from the runs the state names. A gone artifact puts the
+          # whole-thread input in place instead.
+          mkdir -p "$WORK/drafts"
+          for r in $(python staff/harness/previous_draft.py state-runs --facts "$WORK/input/facts.json"); do
+            gh run download "${r%-*}" --repo "$GITHUB_REPOSITORY" --name "analyst-run-$r" --dir "$WORK/drafts/$r" \
+              || echo "::warning::artifact analyst-run-$r is gone"
+          done
+          python staff/harness/previous_draft.py attach-state --input "$WORK/input/input.json" \
+            --facts "$WORK/input/facts.json" --dir "$WORK/drafts" --whole "$WORK/input/input-whole.json" \
+            --product-dir product --max-bytes 250000
           python staff/harness/redact_check.py --in "$WORK/input/input.json" --reason input_redaction
 
       - name: Build the Analyst prompt and CLI schema
@@ -306,6 +319,17 @@ jobs:
       - name: Redaction check (fail closed, S-SEC-004)
         run: python staff/harness/redact_check.py --in "$WORK/out/validated.json"
 
+      # Built here, not in the write job, so a refusal sets the run's status: a posted question missing
+      # from the state ends it crashed (state_question_missing), a state over its cap ends it cap_hit
+      # (state_too_large) and nothing but the failure notice is posted (S-GEN-082).
+      - name: Build the state (S-GEN-082, S-BA-060)
+        env:
+          TICKET: ${{ github.repository }}#${{ github.event.issue.number }}
+        run: |
+          python staff/harness/state_comment.py build --validated "$WORK/out/validated.json" \
+            --facts "$WORK/input/facts.json" --agent analyst --ticket "$TICKET" \
+            --run-id "$RUN_ID" --staff-sha "$STAFF_SHA" --out "$WORK/out/state.json"
+
       - name: Write the run record (S-GEN-029)
         if: always()
         env:
@@ -319,7 +343,7 @@ jobs:
           [ -s "$STAFF_REASON_FILE" ] && reason=$(cat "$STAFF_REASON_FILE")
           [ "$JOB_STATUS" != success ] && [ -z "$reason" ] && reason=read_job_failed
           # Output from a failed run is dropped, never stored (S-SEC-004).
-          [ -n "$reason" ] && rm -f "$WORK/out/validated.json"
+          [ -n "$reason" ] && rm -f "$WORK/out/validated.json" "$WORK/out/state.json"
           product_sha=$(git -C product rev-parse HEAD 2>/dev/null || echo unknown)
           python3 staff/harness/run_record.py write \
             --out "$WORK/out/run-record.json" \
@@ -426,6 +450,14 @@ jobs:
             python3 staff/harness/render_comment.py render --in "$WORK/validated.json" "${ids[@]}" "${footer[@]}" \
               && rendered=true
           fi
+          # The state comment goes last (S-GEN-082), with this run's draft items from its main comment.
+          # Without one, the next run reads the whole thread, as before.
+          if [ "$rendered" = true ] && [ -s "$WORK/state.json" ]; then
+            python3 staff/harness/state_comment.py render --state "$WORK/state.json" \
+              --main-comment "$WORK/comments/00-main.md" --out "$WORK/comments/99-state.md" \
+              --run-id "$RUN_ID" --run-url "$RUN_URL" --model "$MODEL" --staff-sha "$STAFF_SHA" \
+              || echo "::warning::state comment not rendered; the next run reads the whole thread"
+          fi
           if [ "$rendered" != true ]; then
             reason="$REASON"
             [ "$OK" = true ] && reason=artifact_missing
@@ -451,6 +483,7 @@ jobs:
           path: |
             ${{ runner.temp }}/analyst/run-record.json
             ${{ runner.temp }}/analyst/validated.json
+            ${{ runner.temp }}/analyst/state.json
           retention-days: 90
           overwrite: true
           if-no-files-found: warn
