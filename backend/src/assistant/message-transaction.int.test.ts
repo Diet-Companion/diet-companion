@@ -296,10 +296,15 @@ describe("the held connection is released", () => {
 
   // cites: REQ-029/AC-016
   it("leaves no client checked out after a store that throws during the message", async () => {
+    // A save that throws ends the message after its first turn, so each round uses one scripted turn only.
     const script: FakeConverseTurn[] = [];
-    for (let i = 0; i < rounds; i += 1) script.push(logChicken(), say("Logged."));
+    for (let i = 0; i < rounds; i += 1) script.push(logChicken());
     const c = setup(script, 1);
-    for (let i = 0; i < rounds; i += 1) expect((await send(c)).statusCode).toBeGreaterThanOrEqual(500);
+    for (let i = 0; i < rounds; i += 1) {
+      const res = await send(c);
+      expect(res.statusCode).toBe(502);
+      expect(res.json()).toMatchObject({ outcome: "failed", failure_reason: "assistant.save_failed" });
+    }
     await vi.waitFor(() => expect(checkedOut()).toBe(0));
     expect(await logged()).toEqual([]);
   });
