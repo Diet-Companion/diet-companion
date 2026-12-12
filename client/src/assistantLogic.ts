@@ -1,0 +1,126 @@
+// Pure state for the assistant chat screen and its history view (REQ-033). No fetch, no clock, no logging.
+// Today comes from getTargetRanges as_of (ADR-016/C-003), the way openLog does it; the device clock is never read.
+
+import type { AssistantApi, AssistantMessage, ConversationItem, FailureReason } from "./assistantApi";
+import type { TargetsApi } from "./targetsApi";
+
+export const NOT_SENT_TEXT = "Your message was not answered. Nothing was saved. Try again.";
+
+export interface ChatDeps {
+  assistant: Pick<AssistantApi, "getConversation" | "sendMessage" | "listConversations">;
+  targets: Pick<TargetsApi, "getTargetRanges">;
+}
+
+export interface ChatState {
+  /** The day of the conversation on screen. */
+  date: string;
+  messages: AssistantMessage[];
+  text: string;
+  pending: boolean;
+  error: FailureReason | null;
+  /** Counts the ids given to messages added on this screen. */
+  localCount: number;
+}
+
+export type ChatOpened = { kind: "ok"; chat: ChatState } | { kind: "unauthorized" } | { kind: "failed" };
+
+export type ChatNext = { kind: "state"; state: ChatState } | { kind: "unauthorized" };
+
+/** Reads today from the server, then that day's conversation. A day with none is an empty conversation, not an error. */
+export async function openChat(deps: ChatDeps): Promise<ChatOpened> {
+  const ranges = await deps.targets.getTargetRanges();
+  if (ranges.kind === "unauthorized") return { kind: "unauthorized" };
+  if (ranges.kind !== "ok") return { kind: "failed" };
+  const date = ranges.ranges.as_of;
+  const read = await deps.assistant.getConversation(date);
+  if (read.kind === "unauthorized") return { kind: "unauthorized" };
+  if (read.kind === "failed") return { kind: "failed" };
+  const messages = read.kind === "ok" ? read.conversation.messages : [];
+  return { kind: "ok", chat: { date, messages, text: "", pending: false, error: null, localCount: 0 } };
+}
+
+export function typeText(state: ChatState, text: string): ChatState {
+  return { ...state, text };
+}
+
+function isBlank(text: string): boolean {
+  return text.trim() === "";
+}
+
+/** A blank text is never sent, and nothing is sent while an answer is awaited. */
+export function canSend(state: ChatState): boolean {
+  return !state.pending && !isBlank(state.text);
+}
+
+/** Sends the typed text. The caller marks the state pending first; this clears it. */
+export async function sendMessage(api: Pick<AssistantApi, "sendMessage">, state: ChatState): Promise<ChatNext> {
+  if (isBlank(state.text)) return { kind: "state", state: { ...state, pending: false } };
+  const sent = state.text;
+  const result = await api.sendMessage(sent);
+  if (result.kind === "unauthorized") return { kind: "unauthorized" };
+  if (result.kind === "failed") {
+    // A failure adds no message and keeps the typed text.
+    return { kind: "state", state: { ...state, pending: false, error: result.reason } };
+  }
+  const n = state.localCount;
+  const owner: AssistantMessage = { id: `local-${n}`, role: "owner", text: sent, outcome: null };
+  const reply: AssistantMessage = {
+    id: `local-${n + 1}`,
+    role: "assistant",
+    text: result.reply.text,
+    outcome: result.reply.outcome,
+  };
+  // A reply of another day starts that day's conversation on screen (REQ-033/AC-025).
+  const base = result.reply.date === state.date ? state.messages : [];
+  return {
+    kind: "state",
+    state: {
+      date: result.reply.date,
+      messages: [...base, owner, reply],
+      text: "",
+      pending: false,
+      error: null,
+      localCount: n + 2,
+    },
+  };
+}
+
+export interface OpenedConversation {
+  date: string;
+  messages: AssistantMessage[];
+}
+
+export interface HistoryState {
+  /** Newest first. */
+  items: ConversationItem[];
+  opened: OpenedConversation | null;
+  failed: boolean;
+}
+
+export type HistoryNext = { kind: "state"; state: HistoryState } | { kind: "unauthorized" };
+
+/** Reads the list of days. An empty list is a normal state, not an error. */
+export async function openHistory(api: Pick<AssistantApi, "listConversations">): Promise<HistoryNext> {
+  const read = await api.listConversations();
+  if (read.kind === "unauthorized") return { kind: "unauthorized" };
+  if (read.kind !== "ok") return { kind: "state", state: { items: [], opened: null, failed: true } };
+  const items = [...read.items].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  return { kind: "state", state: { items, opened: null, failed: false } };
+}
+
+/** Loads one day read-only. A 404 shows it empty. */
+export async function openHistoryItem(
+  api: Pick<AssistantApi, "getConversation">,
+  state: HistoryState,
+  date: string,
+): Promise<HistoryNext> {
+  const read = await api.getConversation(date);
+  if (read.kind === "unauthorized") return { kind: "unauthorized" };
+  if (read.kind === "ok") {
+    return { kind: "state", state: { ...state, failed: false, opened: { date, messages: read.conversation.messages } } };
+  }
+  if (read.kind === "not_found") {
+    return { kind: "state", state: { ...state, failed: false, opened: { date, messages: [] } } };
+  }
+  return { kind: "state", state: { ...state, failed: true } };
+}
