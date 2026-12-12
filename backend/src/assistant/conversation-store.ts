@@ -16,6 +16,8 @@ export interface StoredTurn {
 export interface ConversationStore {
   /** The turns of the conversation of a day, in order. A day with none gives an empty list. */
   turnsOf(day: string): Promise<StoredTurn[]>;
+  /** The days that have a stored conversation, newest first, each with its message count. Never deletes. */
+  listDays(): Promise<Array<{ date: string; message_count: number }>>;
   /** Stores the Owner message and the reply; gives the reply's number in the day's conversation, from 1. */
   append(
     day: string,
@@ -24,7 +26,7 @@ export interface ConversationStore {
   ): Promise<{ replyNumber: number }>;
 }
 
-/** The in-memory conversation store: today's conversation by date (slice 1b). */
+/** The in-memory conversation store: conversations by date. */
 export class InMemoryConversationStore implements ConversationStore {
   private readonly days = new Map<string, readonly StoredTurn[]>();
 
@@ -32,6 +34,12 @@ export class InMemoryConversationStore implements ConversationStore {
 
   async turnsOf(day: string): Promise<StoredTurn[]> {
     return [...(this.days.get(day) ?? [])];
+  }
+
+  async listDays(): Promise<Array<{ date: string; message_count: number }>> {
+    return [...this.days.entries()]
+      .map(([date, turns]) => ({ date, message_count: turns.length }))
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }
 
   async append(
