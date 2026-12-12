@@ -1,4 +1,5 @@
 import { DEFAULT_MODEL, type FetchLike, type FetchResponse } from "./anthropic-provider.js";
+import { noSpendMeter, usageOfReply, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -35,6 +36,8 @@ export interface AnthropicCompleterOptions {
   fetchFn?: FetchLike;
   /** Receives one line per call: the run id and an outcome code only (ADR-030/C-012). */
   log?: (message: string) => void;
+  /** Records the usage of every call that got a reply (ADR-035/C-021). Default: records nothing. */
+  meter?: SpendMeter;
 }
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
@@ -90,6 +93,7 @@ export function createAnthropicCompleter(options: AnthropicCompleterOptions): Co
   const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const send: FetchLike = options.fetchFn ?? fetch;
   const log = options.log ?? (() => undefined);
+  const meter = options.meter ?? noSpendMeter;
 
   async function attempt(instruction: string, payload: string, deadlineMs: number): Promise<CompleteResult> {
     if (typeof options.apiKey !== "string" || options.apiKey.trim() === "") return fail("provider.config");
@@ -125,6 +129,9 @@ export function createAnthropicCompleter(options: AnthropicCompleterOptions): Co
     } catch (error) {
       return fail(isTimeout(error) ? "provider.timeout" : "provider.unreachable");
     }
+    // A reply that got here cost money, usable or not (ADR-035/C-021).
+    const usage = usageOfReply(raw, model);
+    if (usage) await meter.record(usage);
     return readReply(raw);
   }
 

@@ -6,6 +6,7 @@ import {
   type ProviderHttpDetail,
 } from "./anthropic-provider.js";
 import type { LookupValues, ProductLookupProvider } from "./index.js";
+import { noSpendMeter, usageOfReply, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -29,6 +30,8 @@ export interface AnthropicLookupProviderOptions {
    * never the name, the key, the request body or the provider's reply (ADR-022/C-002).
    */
   log?: (message: string) => void;
+  /** Records the usage of every call that got a reply (ADR-035/C-021). Default: records nothing. */
+  meter?: SpendMeter;
 }
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
@@ -151,6 +154,7 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const send: FetchLike = options.fetchFn ?? fetch;
   const log = options.log ?? (() => undefined);
+  const meter = options.meter ?? noSpendMeter;
 
   async function search(name: string): Promise<LookupValues> {
     // Same request conventions as label reading: no temperature, top_p or top_k, no thinking type "disabled".
@@ -188,6 +192,9 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
       if (isTimeout(error)) throw new LabelProviderError("provider.timeout", "The provider call timed out.");
       throw new LabelProviderError("provider.unreachable", "The provider reply could not be read.");
     }
+    // A reply that got here cost money, usable or not (ADR-035/C-021).
+    const usage = usageOfReply(text, model);
+    if (usage) await meter.record(usage);
     return checkValues(extractLookupJson(text));
   }
 

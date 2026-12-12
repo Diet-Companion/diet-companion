@@ -1,6 +1,7 @@
 import type { ConversationProvider } from "@diet-companion/label-reader";
 import type { FastifyInstance } from "fastify";
 import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
+import type { AppSpendMeter } from "../spend/meter.js";
 import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
 import type { ConversationStore, StoredTurn } from "./conversation-store.js";
@@ -18,14 +19,22 @@ export interface AssistantRouteDeps extends PlanRouteDeps {
   maxToolCalls: number;
   /** Receives log lines holding the run id and an outcome code only (ADR-044/C-007). */
   log: (message: string) => void;
+  /** The spend meter: the end date of a stop and the once-a-month warning (ADR-035/C-022, C-024). */
+  spend: AppSpendMeter;
 }
 
-const FAILURE_TEXT: Record<FailureReason, string> = {
+/** The reasons of a failed message. A budget stop is not one of them: it answers limit_reached. */
+type FailedReason = Exclude<FailureReason, "assistant.budget_stopped">;
+
+const FAILURE_TEXT: Record<FailedReason, string> = {
   "assistant.timeout": "The assistant took too long to answer, so nothing from your message was saved. Please try again.",
   "assistant.unavailable": "The assistant could not be reached, so nothing from your message was saved. Please try again.",
   "assistant.unusable": "The assistant could not finish your message, so nothing from it was saved. Please try again.",
   "assistant.save_failed": "Saving failed, so nothing from your message was saved. Please try again.",
 };
+
+const LIMIT_TEXT =
+  "The assistant has reached this month's model limit, so nothing from your message was saved. It works again from the first day of next month.";
 
 /** The text of a body that is exactly {text} with a non-blank text; undefined means request.invalid. */
 function readText(body: unknown): string | undefined {
@@ -105,11 +114,19 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const header = request.headers["x-run-id"];
     const runId = typeof header === "string" ? header : undefined;
     const logOutcome = (code: string): void => deps.log(`assistant run_id=${safeToken(runId) ?? "none"} outcome=${code}`);
-    const fail = (reason: FailureReason) => {
+    const fail = (reason: FailedReason) => {
       logOutcome(reason);
       return sendError(request, reply, 502, "assistant.failed", FAILURE_TEXT[reason], {
         outcome: "failed",
         failure_reason: reason,
+      });
+    };
+    // The meter refused a call, before the first or on a later turn: nothing was saved and nothing is stored (R-034).
+    const limitReached = async () => {
+      logOutcome("limit_reached");
+      return sendError(request, reply, 429, "assistant.limit_reached", LIMIT_TEXT, {
+        outcome: "limit_reached",
+        end_date: await deps.spend.endDate(),
       });
     };
     const provider = deps.provider;
@@ -141,7 +158,19 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       await tx.rollback();
       throw error;
     }
-    if (!result.ok) return fail(result.reason);
+    if (!result.ok) {
+      const reason = result.reason;
+      return reason === "assistant.budget_stopped" ? limitReached() : fail(reason);
+    }
+
+    // The warning check, right after the commit: it counts this message's own calls, sets warned_month once a month and
+    // never runs for a failed or limit_reached message (ADR-035/C-024). A spend store error leaves the reply unwarned.
+    let spendWarning = false;
+    try {
+      spendWarning = await deps.spend.warnIfDue();
+    } catch {
+      spendWarning = false;
+    }
 
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
     const outcome = tx.savedIds.length > 0 ? "saved" : "answered";
@@ -157,7 +186,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       text: result.text,
       date: today,
       reply_number: stored.replyNumber,
-      spend_warning: false,
+      spend_warning: spendWarning,
       screen_ref: screenRef,
       changed_entry_id: null,
       removed_entry_ids: [],

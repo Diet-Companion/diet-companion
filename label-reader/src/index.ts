@@ -78,3 +78,5 @@ export {
   type ConverseResult,
   type ConverseUsage,
 } from "./anthropic-converse.js";
+
+export { noSpendMeter, usageOfReply, type SpendMeter, type SpendUsage } from "./spend-meter.js";

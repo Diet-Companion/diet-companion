@@ -12,7 +12,13 @@ export const LOOP_DEADLINE_MS = 60_000;
 /** The starting value of the tool-call cap (ADR-044/C-004, A-114). The app option assistantToolCallCap sets it. */
 export const DEFAULT_MAX_TOOL_CALLS = 20;
 
-export type FailureReason = "assistant.timeout" | "assistant.unavailable" | "assistant.unusable" | "assistant.save_failed";
+/** assistant.budget_stopped: the meter refused a call (ADR-035/C-022). The route answers limit_reached, not failed. */
+export type FailureReason =
+  | "assistant.timeout"
+  | "assistant.unavailable"
+  | "assistant.unusable"
+  | "assistant.save_failed"
+  | "assistant.budget_stopped";
 
 /** A timer that fires once after ms, and that can be cancelled. */
 export interface MessageTimer {
@@ -54,6 +60,11 @@ type Step = { ok: true; content: ConverseBlock[]; stopReason: string } | { ok: f
 
 const failed = (reason: FailureReason): { ok: false; reason: FailureReason } => ({ ok: false, reason });
 
+/** True for the error converse() throws when the meter refuses a call (ADR-035/C-021). */
+function isBudgetStop(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "provider.budget_stopped";
+}
+
 /** One call, raced against the time left. No retry. An answer at or after 60 s from receipt is too late. */
 async function callOnce(deps: LoopDeps, request: ConverseRequest, receivedAt: Date): Promise<Step> {
   const elapsed = (): number => deps.clock().getTime() - receivedAt.getTime();
@@ -63,11 +74,11 @@ async function callOnce(deps: LoopDeps, request: ConverseRequest, receivedAt: Da
   try {
     const call = (async () => deps.provider.converse(request, deps.runId, left))().then(
       (answer) => ({ kind: "answer" as const, answer }),
-      () => ({ kind: "threw" as const }),
+      (error: unknown) => ({ kind: "threw" as const, stopped: isBudgetStop(error) }),
     );
     const won = await Promise.race([call, timer.fired.then(() => ({ kind: "timeout" as const }))]);
     if (won.kind === "timeout") return failed("assistant.timeout");
-    if (won.kind === "threw") return failed("assistant.unavailable");
+    if (won.kind === "threw") return failed(won.stopped ? "assistant.budget_stopped" : "assistant.unavailable");
     if (elapsed() >= LOOP_DEADLINE_MS) return failed("assistant.timeout");
     const answer = won.answer;
     if (!answer.ok) return failed(REASONS[answer.code]);

@@ -1,4 +1,5 @@
-import { DEFAULT_MODEL, type FetchLike, type FetchResponse } from "./anthropic-provider.js";
+import { DEFAULT_MODEL, LabelProviderError, type FetchLike, type FetchResponse } from "./anthropic-provider.js";
+import { noSpendMeter, usageOfReply, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -37,7 +38,10 @@ export type ConverseResult =
   | { ok: true; content: ConverseBlock[]; stopReason: string; usage: ConverseUsage }
   | { ok: false; code: ConverseOutcomeCode };
 
-/** The seam (ADR-044/C-008): replaced in tests by the fake of the testing entry. */
+/**
+ * The seam (ADR-044/C-008): replaced in tests by the fake of the testing entry. converse() throws a LabelProviderError
+ * with code provider.budget_stopped, and sends no request, when the meter refuses (ADR-035/C-021).
+ */
 export interface ConversationProvider {
   converse(request: ConverseRequest, runId: string | undefined, deadlineMs: number): Promise<ConverseResult>;
 }
@@ -52,6 +56,8 @@ export interface AnthropicConversationOptions {
   fetchFn?: FetchLike;
   /** Receives one line per call: the run id and an outcome code only (ADR-044/C-007). */
   log?: (message: string) => void;
+  /** Asked before every call and told the usage after it (ADR-035/C-021). Default: allows every call. */
+  meter?: SpendMeter;
 }
 
 const DEFAULT_BASE_URL = "https://api.anthropic.com";
@@ -122,6 +128,7 @@ export function createAnthropicConversation(options: AnthropicConversationOption
   const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const send: FetchLike = options.fetchFn ?? fetch;
   const log = options.log ?? (() => undefined);
+  const meter = options.meter ?? noSpendMeter;
 
   async function attempt(request: ConverseRequest, deadlineMs: number): Promise<ConverseResult> {
     if (typeof options.apiKey !== "string" || options.apiKey.trim() === "") return fail("provider.config");
@@ -158,12 +165,20 @@ export function createAnthropicConversation(options: AnthropicConversationOption
     } catch (error) {
       return fail(isTimeout(error) ? "provider.timeout" : "provider.unreachable");
     }
+    // A reply that got here cost money, usable or not (ADR-035/C-021).
+    const usage = usageOfReply(raw, model);
+    if (usage) await meter.record(usage);
     return readReply(raw);
   }
 
   return {
     async converse(request, runId, deadlineMs): Promise<ConverseResult> {
       const id = safeToken(runId) ?? "none";
+      // A refusal sends no request (ADR-035/C-021, C-022).
+      if (!(await meter.allow())) {
+        log(`converse run_id=${id} outcome=provider.budget_stopped`);
+        throw new LabelProviderError("provider.budget_stopped", "The month's model budget is used up.");
+      }
       const result = await attempt(request, deadlineMs);
       log(`converse run_id=${id} outcome=${result.ok ? "ok" : result.code}`);
       return result;

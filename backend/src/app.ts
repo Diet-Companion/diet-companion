@@ -30,6 +30,8 @@ import {
 import type { ShopOrderRow } from "./shopping-list.js";
 import { InMemoryShoppingPlanStore, type ShoppingPlanStore } from "./shopping-plan-store.js";
 import { registerShoppingPlanRoutes } from "./shopping.js";
+import { AppSpendMeter } from "./spend/meter.js";
+import { InMemorySpendStore } from "./spend/store.js";
 import { registerSuggestionRoutes } from "./suggestion.js";
 import { InMemoryTargetStore, type TargetStore } from "./target-store.js";
 import { registerTargetRoutes } from "./targets.js";
@@ -93,6 +95,11 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   assistantToolCallCap?: number;
   /** Receives the assistant's log lines: the run id and an outcome code only (ADR-044/C-007). Default: the app log. */
   assistantLog?: (message: string) => void;
+  /**
+   * The spend meter (ADR-035). The production entry builds one over the Postgres spend store and also gives it to the
+   * providers. Default: a meter over an empty in-memory store, so no spend is counted and nothing is ever stopped.
+   */
+  spendMeter?: AppSpendMeter;
 }
 
 interface ReadinessBody {
@@ -233,6 +240,15 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     after: options.after ?? realAfter,
     maxToolCalls: options.assistantToolCallCap ?? DEFAULT_MAX_TOOL_CALLS,
     log: options.assistantLog ?? ((message) => app.log.info(message)),
+    spend:
+      options.spendMeter ??
+      new AppSpendMeter({
+        store: new InMemorySpendStore(),
+        prices: {},
+        clock: options.clock ?? ((): Date => new Date()),
+        ownerZone: timeZone,
+        newId: randomUUID,
+      }),
   });
 
   return app;
