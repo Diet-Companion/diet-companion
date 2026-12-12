@@ -1,0 +1,131 @@
+import type { ConversationProvider } from "@diet-companion/label-reader";
+import type { FastifyInstance } from "fastify";
+import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
+import { todayIn } from "../today.js";
+import type { ConversationStore } from "./conversation-store.js";
+import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
+import { MessageTransaction } from "./message-transaction.js";
+import { runTool } from "./tools.js";
+
+/** Dependencies of sendAssistantMessage (CMP-002, IF-001@2.3.0). */
+export interface AssistantRouteDeps extends PlanRouteDeps {
+  /** The conversation seam (ADR-044/C-008). Absent: a message fails with assistant.unavailable. */
+  provider?: ConversationProvider;
+  conversations: ConversationStore;
+  after: After;
+  /** The tool-call cap of one message (ADR-044/C-004). */
+  maxToolCalls: number;
+  /** Receives log lines holding the run id and an outcome code only (ADR-044/C-007). */
+  log: (message: string) => void;
+}
+
+const FAILURE_TEXT: Record<FailureReason, string> = {
+  "assistant.timeout": "The assistant took too long to answer, so nothing from your message was saved. Please try again.",
+  "assistant.unavailable": "The assistant could not be reached, so nothing from your message was saved. Please try again.",
+  "assistant.unusable": "The assistant could not finish your message, so nothing from it was saved. Please try again.",
+  "assistant.save_failed": "Saving failed, so nothing from your message was saved. Please try again.",
+};
+
+/** The text of a body that is exactly {text} with a non-blank text; undefined means request.invalid. */
+function readText(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  const keys = Object.keys(body);
+  const text: unknown = (body as Record<string, unknown>).text;
+  if (keys.length !== 1 || typeof text !== "string" || text.trim() === "") return undefined;
+  return text;
+}
+
+function safeToken(value: unknown): string | undefined {
+  return typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : undefined;
+}
+
+/** Commits after a usable final answer and rolls back on anything else. A commit that throws is a save failure. */
+async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopResult> {
+  if (!result.ok) {
+    await tx.rollback();
+    return result;
+  }
+  try {
+    await tx.commit();
+    return result;
+  } catch {
+    return { ok: false, reason: "assistant.save_failed" };
+  }
+}
+
+/** IF-001@2.3.0 sendAssistantMessage. Check order: owner, body, then the message. */
+export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRouteDeps): void {
+  const clock = deps.clock ?? ((): Date => new Date());
+  app.post("/assistant/messages", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) {
+      return sendError(request, reply, 401, "auth.required", "No valid Owner session.");
+    }
+    const text = readText(request.body);
+    if (text === undefined) {
+      return sendError(request, reply, 400, "request.invalid", "The body needs a text that is not blank, and nothing else.");
+    }
+    const header = request.headers["x-run-id"];
+    const runId = typeof header === "string" ? header : undefined;
+    const logOutcome = (code: string): void => deps.log(`assistant run_id=${safeToken(runId) ?? "none"} outcome=${code}`);
+    const fail = (reason: FailureReason) => {
+      logOutcome(reason);
+      return sendError(request, reply, 502, "assistant.failed", FAILURE_TEXT[reason], {
+        outcome: "failed",
+        failure_reason: reason,
+      });
+    };
+    const provider = deps.provider;
+    if (!provider) return fail("assistant.unavailable");
+
+    // The time of receipt and today come from the clock once (ADR-044/C-005, ADR-016).
+    const receivedAt = clock();
+    const today = todayIn(receivedAt, deps.timeZone);
+    const earlier = await deps.conversations.turnsOf(today);
+    const history = earlier.map((turn) => ({ role: turn.role === "owner" ? "user" : "assistant", content: turn.text }));
+    const tx = new MessageTransaction(deps.plans, today, receivedAt);
+    let result: LoopResult;
+    try {
+      const loop = await runLoop(
+        {
+          provider,
+          clock,
+          after: deps.after,
+          maxToolCalls: deps.maxToolCalls,
+          runId,
+          runTool: (name, input) => runTool({ deps, tx }, name, input),
+        },
+        history,
+        text,
+        receivedAt,
+      );
+      result = await finish(tx, loop);
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    }
+    if (!result.ok) return fail(result.reason);
+
+    // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
+    const outcome = tx.savedIds.length > 0 ? "saved" : "answered";
+    const screenRef = outcome === "saved" ? `log:${today}` : null;
+    const stored = await deps.conversations.append(
+      today,
+      { text, at: receivedAt },
+      { text: result.text, outcome, screen_ref: screenRef, at: clock() },
+    );
+    logOutcome(outcome);
+    return reply.code(200).send({
+      outcome,
+      text: result.text,
+      date: today,
+      reply_number: stored.replyNumber,
+      spend_warning: false,
+      screen_ref: screenRef,
+      changed_entry_id: null,
+      removed_entry_ids: [],
+      already_gone_entry_ids: [],
+      saved_entry_ids: tx.savedIds,
+      totals: null,
+    });
+  });
+}

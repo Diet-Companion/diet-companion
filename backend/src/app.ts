@@ -1,7 +1,10 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import multipart from "@fastify/multipart";
-import type { CompleteProvider, ProductLookupProvider } from "@diet-companion/label-reader";
+import type { CompleteProvider, ConversationProvider, ProductLookupProvider } from "@diet-companion/label-reader";
 import { randomUUID } from "node:crypto";
+import { InMemoryConversationStore, type ConversationStore } from "./assistant/conversation-store.js";
+import { DEFAULT_MAX_TOOL_CALLS, realAfter, type After } from "./assistant/loop.js";
+import { registerAssistantRoutes } from "./assistant/messages.js";
 import { createAuth, type AuthDeps } from "./auth/auth.js";
 import { registerBalanceRoutes } from "./balance.js";
 import { InMemoryBalanceStore, type BalanceStore } from "./balance-store.js";
@@ -80,6 +83,16 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
    * the UTC default is for tests that do not care about the day boundary.
    */
   timeZone?: string;
+  /** The conversation seam (IF-001@2.3.0 sendAssistantMessage, ADR-044/C-008). Absent: a message fails with assistant.unavailable. */
+  conversationProvider?: ConversationProvider;
+  /** The conversation storage seam (ADR-043). Default: an in-memory store. */
+  conversationStore?: ConversationStore;
+  /** The timer of the assistant loop deadline, next to clock (ADR-044/C-008). Default: setTimeout. */
+  after?: After;
+  /** The tool-call cap of one assistant message (ADR-044/C-004, A-114). Default: 20. */
+  assistantToolCallCap?: number;
+  /** Receives the assistant's log lines: the run id and an outcome code only (ADR-044/C-007). Default: the app log. */
+  assistantLog?: (message: string) => void;
 }
 
 interface ReadinessBody {
@@ -211,6 +224,15 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     clock: options.clock,
     timeZone,
     shopOrder,
+  });
+  // IF-001@2.3.0 sendAssistantMessage (REQ-029, ADR-044): the conversation loop and its tools, in memory in slice 1b.
+  registerAssistantRoutes(app, {
+    ...planDeps,
+    provider: options.conversationProvider,
+    conversations: options.conversationStore ?? new InMemoryConversationStore(randomUUID),
+    after: options.after ?? realAfter,
+    maxToolCalls: options.assistantToolCallCap ?? DEFAULT_MAX_TOOL_CALLS,
+    log: options.assistantLog ?? ((message) => app.log.info(message)),
   });
 
   return app;
