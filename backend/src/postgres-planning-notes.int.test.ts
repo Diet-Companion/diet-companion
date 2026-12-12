@@ -50,7 +50,11 @@ describe("migration 011: planning notes", () => {
   // cites: ADR-032/C-001
   it("applies on top of 010 and creates both tables empty", async () => {
     expect(appliedOn010[appliedOn010.length - 1]).toMatch(/^010_/);
-    expect(await migrate(migrations)).toEqual([expect.stringMatching(/^011_/)]);
+    // Apply 011 alone on top of 010: later migrations (012 on) are not part of this check.
+    for (const file of readdirSync(migrations).filter((f) => f.startsWith("011_"))) {
+      copyFileSync(join(migrations, file), join(before011, file));
+    }
+    expect(await migrate(before011)).toEqual([expect.stringMatching(/^011_/)]);
     for (const table of ["planning_notes", "suggested_entries"]) {
       const count = await pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${table}`);
       expect(count.rows[0]?.n).toBe("0");
