@@ -8,6 +8,8 @@ import {
   type Product,
   type Recognised,
 } from "./api";
+import { createAssistantApi } from "./assistantApi";
+import { AssistantScreen } from "./AssistantScreen";
 import { createDishApi, type Dish, type DishState } from "./dishApi";
 import { DishScreens } from "./DishViews";
 import { LogScreen } from "./LogScreen";
@@ -606,6 +608,13 @@ export function App(props: AppProps = {}) {
     () => createPlanningNotesApi(props.fetchFn ?? defaultFetch, props.newRunId ?? defaultRunId),
     [props.fetchFn, props.newRunId],
   );
+  const assistantDeps = useMemo(
+    () => ({
+      assistant: createAssistantApi(props.fetchFn ?? defaultFetch, props.newRunId ?? defaultRunId),
+      targets: targetsApi,
+    }),
+    [props.fetchFn, props.newRunId, targetsApi],
+  );
   const [screen, setScreen] = useState<Screen>(() => initialScreen(storage));
   // The dish screens sit on top of the product screens; null means the product screens show.
   const [dishScreen, setDishScreen] = useState<DishScreen | null>(null);
@@ -619,6 +628,8 @@ export function App(props: AppProps = {}) {
   const [shoppingOpen, setShoppingOpen] = useState(false);
   // The planning notes page (REQ-023) sits on top of the other screens while it is open.
   const [notesOpen, setNotesOpen] = useState(false);
+  // The assistant chat screen (REQ-033) sits on top of the other screens while it is open.
+  const [assistantOpen, setAssistantOpen] = useState(false);
   // The add-by-lookup screen (REQ-004) sits on top of the product screens while it is open.
   const [lookupOpen, setLookupOpen] = useState(false);
   // Until all three target ranges are saved, only the targets setup shows (REQ-009/AC-001).
@@ -836,6 +847,7 @@ export function App(props: AppProps = {}) {
     setLogOpen(false);
     setShoppingOpen(false);
     setNotesOpen(false);
+    setAssistantOpen(false);
     setLookupOpen(false);
     setGate(OPEN);
     setScreen({ name: "login", error: null });
@@ -930,6 +942,17 @@ export function App(props: AppProps = {}) {
             setScreen({ name: "login", error: null });
           }}
         />
+      ) : assistantOpen ? (
+        <AssistantScreen
+          deps={assistantDeps}
+          onBack={() => setAssistantOpen(false)}
+          onUnauthorized={() => {
+            clearSignedIn(storage);
+            setAssistantOpen(false);
+            setDishScreen(null);
+            setScreen({ name: "login", error: null });
+          }}
+        />
       ) : lookupOpen ? (
         <LookupScreen
           api={api}
@@ -991,6 +1014,7 @@ export function App(props: AppProps = {}) {
       !logOpen &&
       !shoppingOpen &&
       !notesOpen &&
+      !assistantOpen &&
       !lookupOpen &&
       !dishScreen &&
       screen.name === "add" ? (
@@ -1019,6 +1043,9 @@ export function App(props: AppProps = {}) {
             onClick={() => setNotesOpen(true)}
           >
             Planning notes
+          </button>
+          <button type="button" className="big-button" data-testid="open-assistant" onClick={() => setAssistantOpen(true)}>
+            Assistant
           </button>
           <button type="button" className="big-button" data-testid="open-targets" onClick={() => setTargetsOpen(true)}>
             Daily targets
