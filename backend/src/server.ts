@@ -6,6 +6,7 @@ import {
   createAnthropicLookupProvider,
 } from "@diet-companion/label-reader";
 import pg from "pg";
+import { createConversationProvider } from "./assistant/conversation-provider.js";
 import { PostgresConversationStore } from "./assistant/postgres-conversation-store.js";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
@@ -59,6 +60,9 @@ async function main(): Promise<void> {
         log: (message: string) => console.log(message),
       })
     : undefined;
+  // The conversation call of the assistant (ADR-044/C-009) uses the same key and model setting. Only run id and
+  // outcome codes are logged.
+  const conversationProvider = createConversationProvider(process.env, (message: string) => console.log(message));
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
@@ -88,6 +92,8 @@ async function main(): Promise<void> {
     lookupProvider,
     // Likewise completeProvider is unset: a suggestion gives suggestion.unavailable.
     completeProvider,
+    // Likewise conversationProvider is unset: a message fails with assistant.unavailable.
+    conversationProvider,
   });
 
   // The built client sits next to the backend: <root>/backend/dist/server.js and <root>/client/dist.
