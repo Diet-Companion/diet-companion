@@ -1,4 +1,12 @@
 import type { CompleteOutcomeCode, CompleteProvider, CompleteResult } from "./anthropic-complete.js";
+import type {
+  ConversationProvider,
+  ConverseBlock,
+  ConverseOutcomeCode,
+  ConverseRequest,
+  ConverseResult,
+  ConverseUsage,
+} from "./anthropic-converse.js";
 import type { LookupValues, ProductLookupProvider } from "./index.js";
 
 /**
@@ -80,6 +88,80 @@ export function createFakeCompleter(script: readonly FakeCompleteAnswer[] = []):
       const answer = answers[Math.min(calls.length - 1, answers.length - 1)]!;
       if ("code" in answer) return { ok: false, code: answer.code };
       return { ok: true, text: answer.text, stopReason: answer.stopReason ?? "end_turn" };
+    },
+  };
+}
+
+/** A reply of the conversation fake: content blocks (tool_use included), a stop reason and token counts. */
+export interface FakeConverseReply {
+  content: ConverseBlock[];
+  stopReason: string;
+  /** Counts left out are 0. */
+  usage?: Partial<ConverseUsage>;
+}
+
+/** An answer a call can end with: a reply, or an outcome code (provider.malformed, provider.unreachable, ...). */
+export type FakeConverseAnswer = FakeConverseReply | { code: ConverseOutcomeCode };
+
+/**
+ * One scripted turn: an answer; `{ never: true }`, a call that never settles on its own; or `{ held: true }`, a call
+ * that settles only when the test calls release().
+ */
+export type FakeConverseTurn = FakeConverseAnswer | { never: true } | { held: true };
+
+export interface FakeConverseCall {
+  request: ConverseRequest;
+  runId?: string;
+  deadlineMs: number;
+}
+
+export interface FakeConversation extends ConversationProvider {
+  /** Every request received, in order, exactly as received. */
+  readonly calls: readonly FakeConverseCall[];
+  /** Settles the oldest held call with the answer. Throws when no call is held. */
+  release(answer: FakeConverseAnswer): void;
+}
+
+function toResult(answer: FakeConverseAnswer): ConverseResult {
+  if ("code" in answer) return { ok: false, code: answer.code };
+  return {
+    ok: true,
+    content: answer.content,
+    stopReason: answer.stopReason,
+    usage: {
+      inputTokens: answer.usage?.inputTokens ?? 0,
+      outputTokens: answer.usage?.outputTokens ?? 0,
+      cacheReadInputTokens: answer.usage?.cacheReadInputTokens ?? 0,
+      cacheCreationInputTokens: answer.usage?.cacheCreationInputTokens ?? 0,
+    },
+  };
+}
+
+/**
+ * A converse() double (ADR-044/C-008). Turns play in order, one per call. It records every request as received
+ * and never reads or changes it. A call after the script is used up throws, so a second request cannot pass unseen.
+ */
+export function createFakeConversation(script: readonly FakeConverseTurn[] = []): FakeConversation {
+  const calls: FakeConverseCall[] = [];
+  const held: Array<(result: ConverseResult) => void> = [];
+  return {
+    calls,
+    converse(request, runId, deadlineMs): Promise<ConverseResult> {
+      calls.push(runId === undefined ? { request, deadlineMs } : { request, runId, deadlineMs });
+      const turn = script[calls.length - 1];
+      if (turn === undefined) return Promise.reject(new Error("fake conversation: no scripted turn left"));
+      if ("never" in turn) return new Promise<ConverseResult>(() => undefined);
+      if ("held" in turn) {
+        return new Promise<ConverseResult>((resolve) => {
+          held.push(resolve);
+        });
+      }
+      return Promise.resolve(toResult(turn));
+    },
+    release(answer): void {
+      const resolve = held.shift();
+      if (resolve === undefined) throw new Error("fake conversation: no held call to release");
+      resolve(toResult(answer));
     },
   };
 }

@@ -66,3 +66,15 @@ export {
   type CompleteProvider,
   type CompleteResult,
 } from "./anthropic-complete.js";
+
+export {
+  CONVERSE_MAX_TOKENS,
+  createAnthropicConversation,
+  type AnthropicConversationOptions,
+  type ConversationProvider,
+  type ConverseBlock,
+  type ConverseOutcomeCode,
+  type ConverseRequest,
+  type ConverseResult,
+  type ConverseUsage,
+} from "./anthropic-converse.js";
