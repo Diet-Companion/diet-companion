@@ -1773,15 +1773,13 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     DayClosed:
-      description: Error day.closed. The day is closed and never changes (R-013, REQ-013/AC-007, REQ-014/AC-011). A dish pick,
-        an add, a change or a removal on it is refused and nothing is changed.
+      description: "Error day.closed. The day is closed and never changes (R-013, REQ-013/AC-007, REQ-014/AC-011). A dish pick, an add, a change or a removal on it is refused and nothing is changed. On plan operations the day window is checked first: a plan write on a day before today, closed or not, gets plan.day_out_of_range, so day.closed there means today is closed."
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     PlanOutOfRange:
-      description: Error plan.day_out_of_range. Only today and the next day can be planned (R-013, REQ-013/AC-004). Nothing
-        is changed.
+      description: "Error plan.day_out_of_range. Only today and the next day can be planned (R-013, REQ-013/AC-004). Nothing is changed. Checked before the closed state: a day before today, closed or not, and any day after the next day get this error, never day.closed."
       content:
         application/json:
           schema:
@@ -3708,10 +3706,10 @@ components:
         origin:
           type: string
           enum:
-          - said
+          - stated
           - noticed
-          description: 'said: the Owner asked the assistant to remember it. noticed: the server found a 3-day pattern (ADR-036).
-            Working names (A-151).'
+          description: 'stated: the Owner asked the assistant to remember it. noticed: the server found a 3-day pattern (ADR-036).
+            Names settled on #373 (A-151).'
         created_at:
           type: string
           format: date-time
