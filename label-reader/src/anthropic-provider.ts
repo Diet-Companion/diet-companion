@@ -1,4 +1,5 @@
 import type { LabelProvider, LabelValues } from "./index.js";
+import { UNMETERED, recordUsage, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -27,7 +28,8 @@ export type LabelProviderErrorCode =
   | "provider.timeout"
   | "provider.unreachable"
   | "provider.http"
-  | "provider.malformed";
+  | "provider.malformed"
+  | "provider.budget_stopped";
 
 /** What a non-2xx provider answer tells us. Never holds the provider's free-text message. */
 export interface ProviderHttpDetail {
@@ -57,6 +59,8 @@ export interface AnthropicLabelProviderOptions {
   /** Default 30000. One attempt only, no retries. */
   timeoutMs?: number;
   fetchFn?: FetchLike;
+  /** Receives the usage of every call that got a reply (ADR-035/C-021). Default: the unmetered meter. */
+  meter?: SpendMeter;
   /**
    * Receives the run id, an outcome code and, for an HTTP failure, the status, error type and request id:
    * never the photo, the key, the request body or the provider's message.
@@ -236,6 +240,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
   const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const send: FetchLike = options.fetchFn ?? fetch;
+  const meter = options.meter ?? UNMETERED;
   const log = options.log ?? (() => undefined);
 
   async function read(photo: Uint8Array): Promise<LabelValues> {
@@ -285,6 +290,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
       if (isTimeout(error)) throw new LabelProviderError("provider.timeout", "The provider call timed out.");
       throw new LabelProviderError("provider.unreachable", "The provider reply could not be read.");
     }
+    await recordUsage(meter, text);
     return checkValues(extractLabelJson(text));
   }
 

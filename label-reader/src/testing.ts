@@ -7,12 +7,71 @@ import type {
   ConverseResult,
   ConverseUsage,
 } from "./anthropic-converse.js";
-import type { LookupValues, ProductLookupProvider } from "./index.js";
+import { LabelProviderError } from "./anthropic-provider.js";
+import type { LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "./index.js";
+import { UNMETERED, recordSafely, type SpendMeter, type SpendUsage } from "./spend-meter.js";
 
 /**
  * The testing entry (ADR-022/C-003, ADR-030/C-011). The production entry (index.ts) never imports this file, and no
  * environment setting selects the fake in production.
  */
+
+/**
+ * Options of the fakes. `meter` receives the usage of every call that got a reply, the way the Anthropic providers
+ * report it (ADR-035/C-021). `usage` sets the usage each call reports; counts left out are 0. The conversation fake
+ * reports the usage of the reply it plays and ignores `usage`.
+ */
+export interface FakeMeterOptions {
+  meter?: SpendMeter;
+  usage?: Partial<SpendUsage>;
+}
+
+function usageOf(usage: Partial<SpendUsage> | undefined): SpendUsage {
+  return {
+    inputTokens: usage?.inputTokens ?? 0,
+    outputTokens: usage?.outputTokens ?? 0,
+    cacheReadInputTokens: usage?.cacheReadInputTokens ?? 0,
+    cacheCreationInputTokens: usage?.cacheCreationInputTokens ?? 0,
+  };
+}
+
+export interface FakeLabelCall {
+  photoLength: number;
+  runId?: string;
+}
+
+export interface FakeLabelProvider extends LabelProvider {
+  /** Every call received, in order. */
+  readonly calls: readonly FakeLabelCall[];
+}
+
+/**
+ * A label reader double. It returns the values given, with null for keys left out, or throws the Error given.
+ * A call that returns values reports its usage through the meter.
+ */
+export function createFakeLabelProvider(
+  result: Partial<LabelValues> | Error = {},
+  options: FakeMeterOptions = {},
+): FakeLabelProvider {
+  const meter = options.meter ?? UNMETERED;
+  const calls: FakeLabelCall[] = [];
+  return {
+    calls,
+    async readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues> {
+      calls.push(runId === undefined ? { photoLength: photo.length } : { photoLength: photo.length, runId });
+      if (result instanceof Error) throw result;
+      await recordSafely(meter, usageOf(options.usage));
+      return {
+        name: result.name ?? null,
+        shop: result.shop ?? null,
+        calories: result.calories ?? null,
+        protein: result.protein ?? null,
+        fat: result.fat ?? null,
+        brand: result.brand ?? null,
+      };
+    },
+  };
+}
 
 /** What the fake answers for a name: the values found (keys left out are not found), or an error to throw. */
 export type FakeLookupResult = Partial<LookupValues> | Error;
@@ -34,9 +93,13 @@ function key(name: string): string {
 /**
  * A lookup provider scripted by name (letter case and extra spaces ignored). A scripted name returns its
  * values, with null for keys left out (all values, some missing, or none with `{}`), or throws its Error.
- * A name that is not scripted finds nothing.
+ * A name that is not scripted finds nothing. A call that returns values reports its usage through the meter.
  */
-export function createFakeLookupProvider(script: Readonly<Record<string, FakeLookupResult>> = {}): FakeLookupProvider {
+export function createFakeLookupProvider(
+  script: Readonly<Record<string, FakeLookupResult>> = {},
+  options: FakeMeterOptions = {},
+): FakeLookupProvider {
+  const meter = options.meter ?? UNMETERED;
   const scripted = new Map<string, FakeLookupResult>();
   for (const [name, result] of Object.entries(script)) scripted.set(key(name), result);
   const calls: FakeLookupCall[] = [];
@@ -46,6 +109,7 @@ export function createFakeLookupProvider(script: Readonly<Record<string, FakeLoo
       calls.push(runId === undefined ? { name } : { name, runId });
       const result = scripted.get(key(name)) ?? {};
       if (result instanceof Error) throw result;
+      await recordSafely(meter, usageOf(options.usage));
       return {
         calories: result.calories ?? null,
         protein: result.protein ?? null,
@@ -76,9 +140,14 @@ export interface FakeCompleter extends CompleteProvider {
 
 /**
  * A complete() double. Answers are returned in order and the last one repeats. With no script it answers the
- * text "{}". It never reads or changes the instruction or the payload.
+ * text "{}". It never reads or changes the instruction or the payload. A text answer reports its usage through
+ * the meter; an outcome code reports none.
  */
-export function createFakeCompleter(script: readonly FakeCompleteAnswer[] = []): FakeCompleter {
+export function createFakeCompleter(
+  script: readonly FakeCompleteAnswer[] = [],
+  options: FakeMeterOptions = {},
+): FakeCompleter {
+  const meter = options.meter ?? UNMETERED;
   const answers: readonly FakeCompleteAnswer[] = script.length > 0 ? script : [{ text: "{}" }];
   const calls: FakeCompleteCall[] = [];
   return {
@@ -87,6 +156,7 @@ export function createFakeCompleter(script: readonly FakeCompleteAnswer[] = []):
       calls.push(runId === undefined ? { instruction, payload, deadlineMs } : { instruction, payload, runId, deadlineMs });
       const answer = answers[Math.min(calls.length - 1, answers.length - 1)]!;
       if ("code" in answer) return { ok: false, code: answer.code };
+      await recordSafely(meter, usageOf(options.usage));
       return { ok: true, text: answer.text, stopReason: answer.stopReason ?? "end_turn" };
     },
   };
@@ -140,11 +210,16 @@ function toResult(answer: FakeConverseAnswer): ConverseResult {
 /**
  * A converse() double (ADR-044/C-008). Turns play in order, one per call. It records every request as received
  * and never reads or changes it. A call after the script is used up throws, so a second request cannot pass unseen.
+ * With a meter, a call asks allow() first (a refusal throws provider.budget_stopped and records no request) and a
+ * reply reports its usage. Without a meter the call is as before.
  */
-export function createFakeConversation(script: readonly FakeConverseTurn[] = []): FakeConversation {
+export function createFakeConversation(
+  script: readonly FakeConverseTurn[] = [],
+  options: FakeMeterOptions = {},
+): FakeConversation {
   const calls: FakeConverseCall[] = [];
   const held: Array<(result: ConverseResult) => void> = [];
-  return {
+  const inner: FakeConversation = {
     calls,
     converse(request, runId, deadlineMs): Promise<ConverseResult> {
       calls.push(runId === undefined ? { request, deadlineMs } : { request, runId, deadlineMs });
@@ -162,6 +237,20 @@ export function createFakeConversation(script: readonly FakeConverseTurn[] = [])
       const resolve = held.shift();
       if (resolve === undefined) throw new Error("fake conversation: no held call to release");
       resolve(toResult(answer));
+    },
+  };
+  const meter = options.meter;
+  if (meter === undefined) return inner;
+  return {
+    calls,
+    release: (answer) => inner.release(answer),
+    async converse(request, runId, deadlineMs): Promise<ConverseResult> {
+      if (!(await meter.allow())) {
+        throw new LabelProviderError("provider.budget_stopped", "The spend meter stopped the call.");
+      }
+      const result = await inner.converse(request, runId, deadlineMs);
+      if (result.ok) await recordSafely(meter, result.usage);
+      return result;
     },
   };
 }

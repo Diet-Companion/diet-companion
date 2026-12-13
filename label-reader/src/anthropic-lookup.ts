@@ -6,6 +6,7 @@ import {
   type ProviderHttpDetail,
 } from "./anthropic-provider.js";
 import type { LookupValues, ProductLookupProvider } from "./index.js";
+import { UNMETERED, recordUsage, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
 declare function fetch(
@@ -24,6 +25,8 @@ export interface AnthropicLookupProviderOptions {
   /** Default 60000. One attempt only, no retries (ADR-022/C-006). */
   timeoutMs?: number;
   fetchFn?: FetchLike;
+  /** Receives the usage of every call that got a reply (ADR-035/C-021). Default: the unmetered meter. */
+  meter?: SpendMeter;
   /**
    * Receives the run id and an outcome code and, for an HTTP failure, the status, error type and request id:
    * never the name, the key, the request body or the provider's reply (ADR-022/C-002).
@@ -150,6 +153,7 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
   const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const send: FetchLike = options.fetchFn ?? fetch;
+  const meter = options.meter ?? UNMETERED;
   const log = options.log ?? (() => undefined);
 
   async function search(name: string): Promise<LookupValues> {
@@ -188,6 +192,7 @@ export function createAnthropicLookupProvider(options: AnthropicLookupProviderOp
       if (isTimeout(error)) throw new LabelProviderError("provider.timeout", "The provider call timed out.");
       throw new LabelProviderError("provider.unreachable", "The provider reply could not be read.");
     }
+    await recordUsage(meter, text);
     return checkValues(extractLookupJson(text));
   }
 

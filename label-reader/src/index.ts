@@ -51,6 +51,8 @@ export {
   type LabelProviderErrorCode,
 } from "./anthropic-provider.js";
 
+export { UNMETERED, type SpendMeter, type SpendUsage } from "./spend-meter.js";
+
 export {
   LOOKUP_INSTRUCTION,
   LOOKUP_SEARCH_TOOL,
