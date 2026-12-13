@@ -165,6 +165,8 @@ export interface ProductState {
 export interface ProductRecord {
   product: Product;
   state: ProductState;
+  /** True when an assistant_marks row names the product (ADR-034/C-016). Absent for every other product. */
+  by_assistant?: boolean;
 }
 
 const SELECTABLE_STATE: ProductState = { replaced_by: null, deleted_at: null };
@@ -188,10 +190,16 @@ export interface ProductResponse extends Omit<Product, "type"> {
   deleted: boolean;
   /** True when neither replaced nor soft-deleted. Derived, never stored. */
   selectable: boolean;
+  /** True when the assistant added the product (IF-001@2.3.0, optional). Absent for every other product. */
+  by_assistant?: boolean;
 }
 
 /** Adds the values computed on read (R-001, R-003). Sodium is rounded to hide float noise (1.15 g gives 460). */
-export function toProductResponse(product: Product, state: ProductState = SELECTABLE_STATE): ProductResponse {
+export function toProductResponse(
+  product: Product,
+  state: ProductState = SELECTABLE_STATE,
+  byAssistant = false,
+): ProductResponse {
   return {
     ...product,
     type: product.type ?? null,
@@ -200,6 +208,7 @@ export function toProductResponse(product: Product, state: ProductState = SELECT
     replaced_by: state.replaced_by,
     deleted: state.deleted_at !== null,
     selectable: isSelectable(state),
+    ...(byAssistant ? { by_assistant: true } : {}),
   };
 }
 
@@ -259,11 +268,21 @@ export class InMemoryProductStore implements ProductStore {
   private readonly items: Product[] = [];
   private readonly states = new Map<string, ProductState>();
   private readonly shops = new Map<string, string>();
+  /** The ids of products the assistant added: the in-memory assistant_marks rows (ADR-034/C-016). */
+  private readonly marks = new Set<string>();
 
   constructor(private readonly newId: () => string) {}
 
   private stateOf(id: string): ProductState {
     return this.states.get(id) ?? SELECTABLE_STATE;
+  }
+
+  private recordOf(product: Product): ProductRecord {
+    return {
+      product,
+      state: this.stateOf(product.id),
+      ...(this.marks.has(product.id) ? { by_assistant: true } : {}),
+    };
   }
 
   private recordShop(shop: string): void {
@@ -294,15 +313,36 @@ export class InMemoryProductStore implements ProductStore {
     return saved;
   }
 
+  /**
+   * Adds the product like add() and marks it as the assistant's (ADR-034/C-016). The undo step removes the product, its
+   * mark and the shop_order row it created, so a rolled-back message leaves nothing (ADR-046/C-017). Only the assistant's
+   * message handle calls this; createProduct uses add().
+   */
+  async addMarked(product: NewProduct): Promise<{ product: Product; undo: () => void }> {
+    const key = normaliseKey(product.shop);
+    const knewShop = this.shops.has(key);
+    const saved = await this.add(product);
+    this.marks.add(saved.id);
+    return {
+      product: saved,
+      undo: () => {
+        const at = this.items.findIndex((p) => p.id === saved.id);
+        if (at >= 0) this.items.splice(at, 1);
+        this.marks.delete(saved.id);
+        if (!knewShop) this.shops.delete(key);
+      },
+    };
+  }
+
   async get(id: string): Promise<ProductRecord | undefined> {
     const product = this.items.find((p) => p.id === id);
-    return product ? { product, state: this.stateOf(id) } : undefined;
+    return product ? this.recordOf(product) : undefined;
   }
 
   async listByState(state: ListState): Promise<ProductRecord[]> {
     const key = (p: Product): string => `${p.name.toLowerCase()}\u0000${p.shop.toLowerCase()}`;
     return this.items
-      .map((product) => ({ product, state: this.stateOf(product.id) }))
+      .map((product) => this.recordOf(product))
       .filter((r) => (state === "selectable" ? isSelectable(r.state) : r.state.deleted_at !== null))
       .sort((a, b) => (key(a.product) < key(b.product) ? -1 : key(a.product) > key(b.product) ? 1 : 0));
   }
@@ -558,7 +598,7 @@ async function changeState(
   try {
     const record = await run((request.params as { id: string }).id);
     if (!record) return notFound(request, reply);
-    return reply.code(200).send(toProductResponse(record.product, record.state));
+    return reply.code(200).send(toProductResponse(record.product, record.state, record.by_assistant === true));
   } catch (error) {
     const refused = storeRefusal(request, reply, error);
     if (refused) return refused;
@@ -695,7 +735,7 @@ export function registerProductRoutes(app: FastifyInstance, deps: ProductRouteDe
       return sendError(request, reply, 400, "request.invalid", "state must be selectable or deleted.");
     }
     const records = await deps.store.listByState(asked as ListState);
-    return reply.code(200).send(records.map((r) => toProductResponse(r.product, r.state)));
+    return reply.code(200).send(records.map((r) => toProductResponse(r.product, r.state, r.by_assistant === true)));
   });
 
   // IF-001@1.2.0 getProduct: any product by id, in any state (ADR-010/C-003).

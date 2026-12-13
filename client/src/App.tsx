@@ -331,6 +331,11 @@ function CatalogList(props: {
                 </button>
               )}
               <p>{productLine(p)}</p>
+              {p.by_assistant === true ? (
+                <p data-testid={`assistant-mark-${p.id}`}>
+                  <small>added by assistant</small>
+                </p>
+              ) : null}
               <p>{`${p.calories} kcal per 100 g`}</p>
               {deleted ? (
                 <button type="button" data-testid={`restore-${p.id}`} onClick={() => props.onRestore(p)}>

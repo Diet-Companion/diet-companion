@@ -3,7 +3,9 @@ import multipart from "@fastify/multipart";
 import type { CompleteProvider, ConversationProvider, ProductLookupProvider } from "@diet-companion/label-reader";
 import { randomUUID } from "node:crypto";
 import { InMemoryConversationStore, type ConversationStore } from "./assistant/conversation-store.js";
+import { InMemoryMessageStore } from "./assistant/in-memory-message-store.js";
 import { DEFAULT_MAX_TOOL_CALLS, realAfter, type After } from "./assistant/loop.js";
+import type { MessageStore } from "./assistant/message-store.js";
 import { registerAssistantRoutes } from "./assistant/messages.js";
 import { createAuth, type AuthDeps } from "./auth/auth.js";
 import { registerBalanceRoutes } from "./balance.js";
@@ -88,6 +90,12 @@ export interface AppOptions extends Partial<ProductRouteDeps> {
   conversationProvider?: ConversationProvider;
   /** The conversation storage seam (ADR-043). Default: an in-memory store. */
   conversationStore?: ConversationStore;
+  /**
+   * The one transaction handle across the plan and product stores (ADR-046/C-015). Default: the in-memory handle over the
+   * plan store, with the product operations when the product store is the in-memory one; with another product store the
+   * default serves entry operations only and an assistant product add fails as a save failure.
+   */
+  messageStore?: MessageStore;
   /** The timer of the assistant loop deadline, next to clock (ADR-044/C-008). Default: setTimeout. */
   after?: After;
   /** The tool-call cap of one assistant message (ADR-044/C-004, A-114). Default: 20. */
@@ -240,6 +248,10 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     maxToolCalls: options.assistantToolCallCap ?? DEFAULT_MAX_TOOL_CALLS,
     log: options.assistantLog ?? ((message) => app.log.info(message)),
     spend: options.spendMeter,
+    lookupProvider: options.lookupProvider,
+    messages:
+      options.messageStore ??
+      new InMemoryMessageStore(plans, baseProducts instanceof InMemoryProductStore ? baseProducts : undefined),
   });
 
   return app;
