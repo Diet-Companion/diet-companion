@@ -36,12 +36,16 @@ async function main(): Promise<void> {
   // The Claude providers (ADR-005, ADR-022, ADR-030/C-011, ADR-044/C-009) are built only when the key is set; the key is
   // never logged. All of them share the backend spend meter (ADR-035/C-021), so none uses the unmetered one. Only run
   // ids and outcome codes are logged.
-  const { labelProvider, lookupProvider, completeProvider, conversationProvider } = buildProviders(process.env, spendConfig, {
-    store: new PostgresSpendStore(pool, timeZone),
-    clock: () => new Date(),
-    newId: randomUUID,
-    log: (message: string) => console.log(message),
-  });
+  const { labelProvider, lookupProvider, completeProvider, conversationProvider, meter } = buildProviders(
+    process.env,
+    spendConfig,
+    {
+      store: new PostgresSpendStore(pool, timeZone),
+      clock: () => new Date(),
+      newId: randomUUID,
+      log: (message: string) => console.log(message),
+    },
+  );
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
@@ -73,6 +77,8 @@ async function main(): Promise<void> {
     completeProvider,
     // Likewise conversationProvider is unset: a message fails with assistant.unavailable.
     conversationProvider,
+    // The meter the providers share: the assistant reads it for the $80 warning and the stop's end date (ADR-035/C-024).
+    spendMeter: meter,
   });
 
   // The built client sits next to the backend: <root>/backend/dist/server.js and <root>/client/dist.

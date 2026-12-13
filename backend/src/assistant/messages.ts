@@ -1,6 +1,8 @@
 import type { ConversationProvider } from "@diet-companion/label-reader";
 import type { FastifyInstance } from "fastify";
 import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
+import type { BackendSpendMeter } from "../spend/meter.js";
+import { nextMonth } from "../spend/month.js";
 import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
 import type { ConversationStore, StoredTurn } from "./conversation-store.js";
@@ -18,6 +20,8 @@ export interface AssistantRouteDeps extends PlanRouteDeps {
   maxToolCalls: number;
   /** Receives log lines holding the run id and an outcome code only (ADR-044/C-007). */
   log: (message: string) => void;
+  /** The spend meter that warns at the warn figure (ADR-035/C-024). Absent: spend_warning is always false. */
+  spend?: BackendSpendMeter;
 }
 
 const FAILURE_TEXT: Record<FailureReason, string> = {
@@ -63,6 +67,21 @@ async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopR
     return result;
   } catch {
     return { ok: false, reason: "assistant.save_failed" };
+  }
+}
+
+/**
+ * The month to mark warned, or undefined when no warning is due: the month total, with every feature's calls and this
+ * message's own, is at or above the warn figure and the month is not warned yet (ADR-035/C-024, REQ-029/AC-049).
+ * A meter fault never fails an answered message.
+ */
+async function warningMonth(spend: BackendSpendMeter): Promise<string | undefined> {
+  try {
+    const month = await spend.currentMonth();
+    if ((await spend.monthTotalMicroUsd()) < spend.warnMicroUsd) return undefined;
+    return (await spend.warnedFor(month)) ? undefined : month;
+  } catch {
+    return undefined;
   }
 }
 
@@ -118,10 +137,26 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // The time of receipt and today come from the clock once (ADR-044/C-005, ADR-016).
     const receivedAt = clock();
     const today = todayIn(receivedAt, deps.timeZone);
+    const spend = deps.spend;
+    // The spend stop (R-034, ADR-035/C-022): 429, outcome limit_reached, the first day of next month in the setting zone.
+    const limitReached = async () => {
+      logOutcome("limit_reached");
+      const month = spend ? await spend.currentMonth() : today.slice(0, 7);
+      const endDate = `${nextMonth(month)}-01`;
+      return sendError(
+        request,
+        reply,
+        429,
+        "assistant.limit_reached",
+        `The model spend limit for this month is reached, so nothing from your message was saved. The assistant is available again on ${endDate}.`,
+        { outcome: "limit_reached", end_date: endDate },
+      );
+    };
     const earlier = await deps.conversations.turnsOf(today);
     const history = earlier.map((turn) => ({ role: turn.role === "owner" ? "user" : "assistant", content: turn.text }));
     const tx = new MessageTransaction(deps.plans, today, receivedAt);
     let result: LoopResult;
+    let warnMonth: string | undefined;
     try {
       const loop = await runLoop(
         {
@@ -136,12 +171,17 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
         text,
         receivedAt,
       );
+      // The warning check is read-only and runs before the commit; the month is marked after it (ADR-035/C-024).
+      if (loop.ok && spend) warnMonth = await warningMonth(spend);
       result = await finish(tx, loop);
     } catch (error) {
       await tx.rollback();
       throw error;
     }
-    if (!result.ok) return fail(result.reason);
+    if (!result.ok) {
+      const reason = result.reason;
+      return reason === "limit_reached" ? limitReached() : fail(reason);
+    }
 
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
     const outcome = tx.savedIds.length > 0 ? "saved" : "answered";
@@ -151,13 +191,23 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       { text, at: receivedAt },
       { text: result.text, outcome, screen_ref: screenRef, at: clock() },
     );
+    // Only an answered, stored reply marks the month warned, so a failed message never does.
+    let spendWarning = false;
+    if (spend && warnMonth !== undefined) {
+      try {
+        await spend.markWarned(warnMonth);
+        spendWarning = true;
+      } catch {
+        spendWarning = false;
+      }
+    }
     logOutcome(outcome);
     return reply.code(200).send({
       outcome,
       text: result.text,
       date: today,
       reply_number: stored.replyNumber,
-      spend_warning: false,
+      spend_warning: spendWarning,
       screen_ref: screenRef,
       changed_entry_id: null,
       removed_entry_ids: [],
