@@ -1,12 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import {
-  createAnthropicCompleter,
-  createAnthropicLabelProvider,
-  createAnthropicLookupProvider,
-} from "@diet-companion/label-reader";
 import pg from "pg";
-import { createConversationProvider } from "./assistant/conversation-provider.js";
 import { PostgresConversationStore } from "./assistant/postgres-conversation-store.js";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
@@ -19,6 +13,9 @@ import { PostgresProductStore } from "./postgres-store.js";
 import { PostgresShoppingPlanStore } from "./postgres-shopping-plan-store.js";
 import { PostgresTargetStore } from "./postgres-target-store.js";
 import { parseServerConfig } from "./server-config.js";
+import { parseSpendConfig } from "./spend/prices.js";
+import { PostgresSpendStore } from "./spend/postgres-spend-store.js";
+import { buildProviders } from "./spend/providers.js";
 import { registerClient } from "./static.js";
 import { parseOwnerTimeZone } from "./today.js";
 
@@ -27,6 +24,8 @@ async function main(): Promise<void> {
   const config = parseServerConfig(process.env);
   // Refuses to start when OWNER_TIME_ZONE is missing or not a valid IANA zone (ADR-016/C-002).
   const timeZone = parseOwnerTimeZone(process.env);
+  // With ANTHROPIC_API_KEY set, refuses to start when MODEL_PRICES is missing, invalid or lacks the model (ADR-035/C-025).
+  const spendConfig = parseSpendConfig(process.env);
 
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   // An idle client can fail (for example a restart of the database); log the message only, never connection details.
@@ -34,35 +33,15 @@ async function main(): Promise<void> {
     console.error(`database pool error: ${error.message}`);
   });
 
-  // The Claude provider (ADR-005) is used only when the key is set; the key is never logged.
-  const providerKey = process.env.ANTHROPIC_API_KEY?.trim();
-  const labelProvider = providerKey
-    ? createAnthropicLabelProvider({
-        apiKey: providerKey,
-        model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
-        log: (message: string) => console.log(message),
-      })
-    : undefined;
-  // The lookup (ADR-022) uses the same key and model family. Only run id and outcome codes are logged.
-  const lookupProvider = providerKey
-    ? createAnthropicLookupProvider({
-        apiKey: providerKey,
-        model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
-        log: (message: string) => console.log(message),
-      })
-    : undefined;
-  // The complete() seam for Suggest tomorrow (ADR-030/C-011) uses the same key and model setting. Only run id and
-  // outcome codes are logged.
-  const completeProvider = providerKey
-    ? createAnthropicCompleter({
-        apiKey: providerKey,
-        model: process.env.ANTHROPIC_MODEL?.trim() || undefined,
-        log: (message: string) => console.log(message),
-      })
-    : undefined;
-  // The conversation call of the assistant (ADR-044/C-009) uses the same key and model setting. Only run id and
-  // outcome codes are logged.
-  const conversationProvider = createConversationProvider(process.env, (message: string) => console.log(message));
+  // The Claude providers (ADR-005, ADR-022, ADR-030/C-011, ADR-044/C-009) are built only when the key is set; the key is
+  // never logged. All of them share the backend spend meter (ADR-035/C-021), so none uses the unmetered one. Only run
+  // ids and outcome codes are logged.
+  const { labelProvider, lookupProvider, completeProvider, conversationProvider } = buildProviders(process.env, spendConfig, {
+    store: new PostgresSpendStore(pool, timeZone),
+    clock: () => new Date(),
+    newId: randomUUID,
+    log: (message: string) => console.log(message),
+  });
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
