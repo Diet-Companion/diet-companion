@@ -96,7 +96,7 @@ it("the label provider reports the usage of its reply once (REQ-029/AC-049)", as
   const { fetchFn } = fetchReturning(replyBody(LABEL_TEXT));
   await callLabel(fetchFn, meter);
   expect(recorded).toEqual([SET_USAGE]);
-  expect(allowCalls()).toBe(0);
+  expect(allowCalls()).toBe(1);
 });
 
 // cites: REQ-029/AC-049
@@ -105,7 +105,7 @@ it("the lookup provider reports the usage of its reply once (REQ-029/AC-049)", a
   const { fetchFn } = fetchReturning(replyBody(LOOKUP_TEXT));
   await callLookup(fetchFn, meter);
   expect(recorded).toEqual([SET_USAGE]);
-  expect(allowCalls()).toBe(0);
+  expect(allowCalls()).toBe(1);
 });
 
 // cites: REQ-029/AC-049
@@ -115,7 +115,7 @@ it("the complete provider reports the usage of its reply once (REQ-029/AC-049)",
   const result = await callComplete(fetchFn, meter);
   expect(result.ok).toBe(true);
   expect(recorded).toEqual([SET_USAGE]);
-  expect(allowCalls()).toBe(0);
+  expect(allowCalls()).toBe(1);
 });
 
 // cites: REQ-029/AC-049
@@ -193,6 +193,21 @@ it("the converse provider sends no request when allow() refuses, and throws prov
   expect(lines).toEqual(["converse run_id=run-1 outcome=provider.budget_stopped"]);
 });
 
+// cites: REQ-029/AC-021, REQ-029/AC-022, REQ-029/AC-023
+it("the label, lookup and complete providers ask allow() first and stop when it refuses (REQ-029/AC-022)", async () => {
+  const { meter, allowCalls } = recordingMeter(false);
+  await expect(callLabel(fetchReturning(replyBody(LABEL_TEXT)).fetchFn, meter)).rejects.toMatchObject({
+    code: "provider.budget_stopped",
+  });
+  await expect(callLookup(fetchReturning(replyBody(LOOKUP_TEXT)).fetchFn, meter)).rejects.toMatchObject({
+    code: "provider.budget_stopped",
+  });
+  await expect(callComplete(fetchReturning(replyBody("made-up text")).fetchFn, meter)).rejects.toMatchObject({
+    code: "provider.budget_stopped",
+  });
+  expect(allowCalls()).toBe(3);
+});
+
 // cites: REQ-029/AC-049
 it("the converse fake refuses like the provider when allow() refuses (REQ-029/AC-049)", async () => {
   const { meter, recorded } = recordingMeter(false);
@@ -200,15 +215,6 @@ it("the converse fake refuses like the provider when allow() refuses (REQ-029/AC
   await expect(fake.converse(REQUEST, "run-1", 5000)).rejects.toMatchObject({ code: "provider.budget_stopped" });
   expect(fake.calls).toEqual([]);
   expect(recorded).toEqual([]);
-});
-
-// cites: REQ-029/AC-049
-it("the label, lookup and complete providers never ask allow(), even when it would refuse (REQ-029/AC-049)", async () => {
-  const { meter, allowCalls } = recordingMeter(false);
-  await callLabel(fetchReturning(replyBody(LABEL_TEXT)).fetchFn, meter);
-  await callLookup(fetchReturning(replyBody(LOOKUP_TEXT)).fetchFn, meter);
-  await callComplete(fetchReturning(replyBody("made-up text")).fetchFn, meter);
-  expect(allowCalls()).toBe(0);
 });
 
 // cites: REQ-029/AC-049
