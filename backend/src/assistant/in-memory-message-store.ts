@@ -23,9 +23,10 @@ interface Session {
 
 /**
  * The handle on in-memory stores (ADR-046/C-017). Entry operations go through the plan store's mutate of the day with
- * kind log, opened on the first entries() call; product and mark operations keep an undo step each, so a rollback
- * restores the products, shop_order and assistant_marks. Without a product store it serves entry operations only, which
- * is how an app with a plan store that offers only mutate keeps working; such a plan store keeps no entry marks.
+ * kind log, opened on the first entries() call (for the day that call names, else the run's day); product and mark
+ * operations keep an undo step each, so a rollback restores the products, shop_order and assistant_marks. Without a
+ * product store it serves entry operations only, which is how an app with a plan store that offers only mutate keeps
+ * working; such a plan store keeps no entry marks.
  */
 export class InMemoryMessageStore implements MessageStore {
   constructor(
@@ -37,10 +38,10 @@ export class InMemoryMessageStore implements MessageStore {
     const undo: Array<() => void> = [];
     const session: Session = {};
     const handle: MessageHandle = {
-      entries: () => {
+      entries: (forDay = day) => {
         session.entries ??= new Promise<PlanTx>((resolve, reject) => {
           const finished = this.plans.mutate(
-            day,
+            forDay,
             at,
             async (tx) => {
               resolve(tx);
