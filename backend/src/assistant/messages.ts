@@ -9,6 +9,7 @@ import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction } from "./message-transaction.js";
+import { savedEntriesBlock } from "./reply-block.js";
 import { runTool } from "./tools.js";
 
 /** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
@@ -72,6 +73,25 @@ async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopR
     return result;
   } catch {
     return { ok: false, reason: "assistant.save_failed" };
+  }
+}
+
+/**
+ * The reply of a message that saved entries: the server's lines and day totals first (REQ-026/AC-002), then the model's
+ * own words, such as a question about an item that was not saved. The entries are committed by now, so a failure to
+ * build the block sends the model's words alone.
+ */
+async function replyText(
+  deps: PlanRouteDeps,
+  today: string,
+  savedIds: readonly string[],
+  modelText: string,
+): Promise<string> {
+  if (savedIds.length === 0) return modelText;
+  try {
+    return `${await savedEntriesBlock(deps, today, savedIds)}\n\n${modelText}`;
+  } catch {
+    return modelText;
   }
 }
 
@@ -191,10 +211,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
     const outcome = tx.savedIds.length > 0 || tx.savedProductIds.length > 0 ? "saved" : "answered";
     const screenRef = tx.savedIds.length > 0 ? `log:${today}` : null;
+    const answer = await replyText(deps, today, tx.savedIds, result.text);
     const stored = await deps.conversations.append(
       today,
       { text, at: receivedAt },
-      { text: result.text, outcome, screen_ref: screenRef, at: clock() },
+      { text: answer, outcome, screen_ref: screenRef, at: clock() },
     );
     // Only an answered, stored reply marks the month warned, so a failed message never does.
     let spendWarning = false;
@@ -209,7 +230,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     logOutcome(outcome);
     return reply.code(200).send({
       outcome,
-      text: result.text,
+      text: answer,
       date: today,
       reply_number: stored.replyNumber,
       spend_warning: spendWarning,

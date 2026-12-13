@@ -1,7 +1,7 @@
 // IF-001@2.0.0 log operations (REQ-014): getDayLog, addLogEntry, changeLogEntry, removeLogEntry,
 // confirmMealAsPlanned, and addLogDishProducts (a dish prefills product entries, ADR-025); closeDay (REQ-011);
 // listDays (REQ-016). Fetch and run id are injected.
-// Types follow architecture/system/interfaces/IF-001/openapi-2.0.0.yaml.
+// Types follow architecture/system/interfaces/IF-001/openapi-2.0.0.yaml; by_assistant follows openapi-2.3.0.yaml.
 
 import type { FetchLike } from "./api";
 import {
@@ -31,6 +31,8 @@ export interface LogEntry extends PlanEntry {
   weightGrams: number | null;
   /** The product's calories per 100 g as the response carries them, or null. */
   caloriesPer100: number | null;
+  /** True only when the server sent by_assistant true: the assistant saved the entry (REQ-026/AC-003). Absent otherwise. */
+  byAssistant?: boolean;
 }
 
 export interface LogMeal {
@@ -111,6 +113,7 @@ function parseLogEntry(raw: unknown): LogEntry | null {
     ...base,
     weightGrams: typeof raw.weight_grams === "number" ? raw.weight_grams : null,
     caloriesPer100: product !== null && typeof product.calories === "number" ? product.calories : null,
+    ...(raw.by_assistant === true ? { byAssistant: true } : {}),
   };
 }
 

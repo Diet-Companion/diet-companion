@@ -13,6 +13,14 @@ import {
 } from "./plan-store.js";
 
 const COLUMNS = "id, meal, position, product_id, dish_id, grams, pieces, from_dish_id";
+/** COLUMNS plus the assistant marker: true when an assistant_marks row names the entry (ADR-034/C-016). */
+const MARKED_COLUMNS = `${COLUMNS}, EXISTS (SELECT 1 FROM assistant_marks m WHERE m.target_type = 'entry' AND m.target_id = day_entries.id) AS by_assistant`;
+
+/** The marker is on the entry only when it is true; every other entry reads as before. */
+function withMark(row: StoredEntry & { by_assistant: boolean }): StoredEntry {
+  const { by_assistant: marked, ...entry } = row;
+  return marked ? { ...entry, by_assistant: true } : entry;
+}
 
 /** PlanStore on PostgreSQL: parameterised SQL, no ORM (ADR-008). Plan and log rows share day_entries, told apart by kind (ADR-017/C-001). */
 export class PostgresPlanStore implements PlanStore, DayCloser {
@@ -26,8 +34,8 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
       "SELECT closed_at IS NOT NULL AS closed FROM days WHERE day = $1::date",
       [day],
     );
-    const found = await this.pool.query<StoredEntry>(
-      `SELECT ${COLUMNS} FROM day_entries WHERE kind = $2::text AND day = $1::date`,
+    const found = await this.pool.query<StoredEntry & { by_assistant: boolean }>(
+      `SELECT ${MARKED_COLUMNS} FROM day_entries WHERE kind = $2::text AND day = $1::date`,
       [day, kind],
     );
     const suggested: Record<string, boolean> = {};
@@ -41,7 +49,7 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
     }
     return {
       closed: closed.rows[0]?.closed === true,
-      entries: sortEntries(found.rows),
+      entries: sortEntries(found.rows.map(withMark)),
       ...(Object.keys(suggested).length > 0 ? { suggested } : {}),
     };
   }

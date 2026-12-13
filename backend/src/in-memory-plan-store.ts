@@ -22,6 +22,8 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
   private rows: Row[] = [];
   /** The suggested_entries rows: entry id to edited. Replaced, never edited in place. */
   private tracking: ReadonlyMap<string, boolean> = new Map();
+  /** The assistant_marks rows of entries (ADR-034/C-016). Replaced, never edited in place. */
+  private assistantIds: ReadonlySet<string> = new Set();
   private readonly days = new Map<string, { closed_at: Date | null }>();
   private readonly ranges = new Map<string, DayRange[]>();
 
@@ -32,8 +34,20 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
     this.days.set(day, { closed_at: at });
   }
 
+  /** Adds the assistant_marks row of an entry and returns the step that takes it back (ADR-034/C-016). */
+  markAssistant(id: string): () => void {
+    this.assistantIds = new Set([...this.assistantIds, id]);
+    return () => {
+      const next = new Set(this.assistantIds);
+      next.delete(id);
+      this.assistantIds = next;
+    };
+  }
+
   async read(day: string, kind: EntryKind = "plan"): Promise<PlanDay> {
-    const entries = sortEntries(this.rows.filter((r) => r.day === day && r.kind === kind).map((r) => r.entry));
+    const entries = sortEntries(this.rows.filter((r) => r.day === day && r.kind === kind).map((r) => r.entry)).map(
+      (entry): StoredEntry => (this.assistantIds.has(entry.id) ? { ...entry, by_assistant: true } : entry),
+    );
     const suggested: Record<string, boolean> = {};
     if (kind === "plan") {
       for (const entry of entries) {

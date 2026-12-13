@@ -43,7 +43,8 @@ export class MessageTransaction {
   }
 
   /**
-   * Saves one entry through the work function of addLogEntry. Throws DayClosedError, EntryRefused or a store error.
+   * Saves one entry through the work function of addLogEntry and writes its assistant_marks row in the same transaction
+   * (ADR-034/C-016). Throws DayClosedError, EntryRefused or a store error.
    * A refused day after a product was saved rolls the whole message back at commit (ADR-046/C-016).
    */
   async addEntry(deps: PlanRouteDeps, body: Record<string, unknown>, meal: Meal): Promise<StoredEntry> {
@@ -56,6 +57,7 @@ export class MessageTransaction {
       throw error;
     }
     const saved = await addEntryWork(deps, body, meal, tx);
+    await handle.markEntry(saved.id);
     this.savedIds.push(saved.id);
     return saved;
   }

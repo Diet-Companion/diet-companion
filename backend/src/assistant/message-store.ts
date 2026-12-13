@@ -12,6 +12,11 @@ export interface MessageHandle {
    */
   entries(): Promise<PlanTx>;
   /**
+   * Adds the assistant_marks row of an entry this handle saved, in the same transaction (ADR-034/C-013, C-016).
+   * Call it after entries().add; the row goes with the entry on a rollback.
+   */
+  markEntry(entryId: string): Promise<void>;
+  /**
    * Adds the product, its shop_order row and its assistant_marks row. It never reads whether the day is open or
    * closed (ADR-046/C-016). Throws DuplicateProductError when R-003 would be broken.
    */
