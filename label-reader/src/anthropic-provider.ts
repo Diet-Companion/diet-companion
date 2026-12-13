@@ -59,7 +59,10 @@ export interface AnthropicLabelProviderOptions {
   /** Default 30000. One attempt only, no retries. */
   timeoutMs?: number;
   fetchFn?: FetchLike;
-  /** Receives the usage of every call that got a reply (ADR-035/C-021). Default: the unmetered meter. */
+  /**
+   * Asked first on every call (a refusal throws provider.budget_stopped and sends no request) and given the usage of
+   * every call that got a reply (ADR-035/C-021). Default: the unmetered meter.
+   */
   meter?: SpendMeter;
   /**
    * Receives the run id, an outcome code and, for an HTTP failure, the status, error type and request id:
@@ -244,6 +247,10 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
   const log = options.log ?? (() => undefined);
 
   async function read(photo: Uint8Array): Promise<LabelValues> {
+    // Asked first, before anything is built or sent: a refusal sends no request (ADR-035/C-021).
+    if (!(await meter.allow())) {
+      throw new LabelProviderError("provider.budget_stopped", "The spend meter stopped the call.");
+    }
     const mediaType = sniffMediaType(photo);
     if (!mediaType) throw new LabelProviderError("provider.photo_type", "The photo is not a supported image type.");
     // Structured output, not forced tool use: this model family answers a forced tool_choice with a 400.

@@ -19,7 +19,8 @@ import { UNMETERED, recordSafely, type SpendMeter, type SpendUsage } from "./spe
 /**
  * Options of the fakes. `meter` receives the usage of every call that got a reply, the way the Anthropic providers
  * report it (ADR-035/C-021). `usage` sets the usage each call reports; counts left out are 0. The conversation fake
- * reports the usage of the reply it plays and ignores `usage`.
+ * reports the usage of the reply it plays and ignores `usage`. Every fake asks `meter.allow()` first: a refusal
+ * throws provider.budget_stopped and the fake records no call.
  */
 export interface FakeMeterOptions {
   meter?: SpendMeter;
@@ -33,6 +34,13 @@ function usageOf(usage: Partial<SpendUsage> | undefined): SpendUsage {
     cacheReadInputTokens: usage?.cacheReadInputTokens ?? 0,
     cacheCreationInputTokens: usage?.cacheCreationInputTokens ?? 0,
   };
+}
+
+/** The same refusal the Anthropic providers give when the spend meter says no (ADR-035/C-021). */
+async function requireAllowed(meter: SpendMeter): Promise<void> {
+  if (!(await meter.allow())) {
+    throw new LabelProviderError("provider.budget_stopped", "The spend meter stopped the call.");
+  }
 }
 
 export interface FakeLabelCall {
@@ -58,6 +66,7 @@ export function createFakeLabelProvider(
   return {
     calls,
     async readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues> {
+      await requireAllowed(meter);
       calls.push(runId === undefined ? { photoLength: photo.length } : { photoLength: photo.length, runId });
       if (result instanceof Error) throw result;
       await recordSafely(meter, usageOf(options.usage));
@@ -106,6 +115,7 @@ export function createFakeLookupProvider(
   return {
     calls,
     async lookupProduct(name: string, runId?: string): Promise<LookupValues> {
+      await requireAllowed(meter);
       calls.push(runId === undefined ? { name } : { name, runId });
       const result = scripted.get(key(name)) ?? {};
       if (result instanceof Error) throw result;
@@ -153,6 +163,7 @@ export function createFakeCompleter(
   return {
     calls,
     async complete(instruction, payload, runId, deadlineMs): Promise<CompleteResult> {
+      await requireAllowed(meter);
       calls.push(runId === undefined ? { instruction, payload, deadlineMs } : { instruction, payload, runId, deadlineMs });
       const answer = answers[Math.min(calls.length - 1, answers.length - 1)]!;
       if ("code" in answer) return { ok: false, code: answer.code };
@@ -245,9 +256,7 @@ export function createFakeConversation(
     calls,
     release: (answer) => inner.release(answer),
     async converse(request, runId, deadlineMs): Promise<ConverseResult> {
-      if (!(await meter.allow())) {
-        throw new LabelProviderError("provider.budget_stopped", "The spend meter stopped the call.");
-      }
+      await requireAllowed(meter);
       const result = await inner.converse(request, runId, deadlineMs);
       if (result.ok) await recordSafely(meter, result.usage);
       return result;

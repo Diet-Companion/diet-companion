@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, type FetchLike, type FetchResponse } from "./anthropic-provider.js";
+import { DEFAULT_MODEL, LabelProviderError, type FetchLike, type FetchResponse } from "./anthropic-provider.js";
 import { UNMETERED, recordUsage, type SpendMeter } from "./spend-meter.js";
 
 // This package builds with `types: []` and no DOM lib, so the two globals it uses are declared here.
@@ -34,7 +34,10 @@ export interface AnthropicCompleterOptions {
   /** Default https://api.anthropic.com. A recorded mock can replace it. */
   baseUrl?: string;
   fetchFn?: FetchLike;
-  /** Receives the usage of every call that got a reply (ADR-035/C-021). Default: the unmetered meter. */
+  /**
+   * Asked first on every call (a refusal throws provider.budget_stopped and sends no request) and given the usage of
+   * every call that got a reply (ADR-035/C-021). Default: the unmetered meter.
+   */
   meter?: SpendMeter;
   /** Receives one line per call: the run id and an outcome code only (ADR-030/C-012). */
   log?: (message: string) => void;
@@ -136,6 +139,10 @@ export function createAnthropicCompleter(options: AnthropicCompleterOptions): Co
   return {
     async complete(instruction, payload, runId, deadlineMs): Promise<CompleteResult> {
       const id = safeToken(runId) ?? "none";
+      if (!(await meter.allow())) {
+        log(`complete run_id=${id} outcome=provider.budget_stopped`);
+        throw new LabelProviderError("provider.budget_stopped", "The spend meter stopped the call.");
+      }
       const result = await attempt(instruction, payload, deadlineMs);
       log(`complete run_id=${id} outcome=${result.ok ? "ok" : result.code}`);
       return result;
