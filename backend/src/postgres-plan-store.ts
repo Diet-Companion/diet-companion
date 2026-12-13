@@ -108,6 +108,22 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
   }
 
   /**
+   * Inserts the day row if missing, locks it and throws DayClosedError when closed_at is set, on the caller's client
+   * (ADR-019/C-001, C-002). The caller owns BEGIN, COMMIT and ROLLBACK.
+   */
+  async lockDay(client: pg.PoolClient, day: string, at: Date): Promise<void> {
+    await client.query("INSERT INTO days (day, created_at) VALUES ($1::date, $2::timestamptz) ON CONFLICT (day) DO NOTHING", [
+      day,
+      at,
+    ]);
+    const locked = await client.query<{ closed: boolean }>(
+      "SELECT closed_at IS NOT NULL AS closed FROM days WHERE day = $1::date FOR UPDATE",
+      [day],
+    );
+    if (locked.rows[0]?.closed !== false) throw new DayClosedError();
+  }
+
+  /**
    * One transaction: insert the day row if missing, lock it, refuse when closed_at is set, then run the work
    * (ADR-019/C-001, C-002). A throw rolls back the day row too.
    */
@@ -115,15 +131,7 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("INSERT INTO days (day, created_at) VALUES ($1::date, $2::timestamptz) ON CONFLICT (day) DO NOTHING", [
-        day,
-        at,
-      ]);
-      const locked = await client.query<{ closed: boolean }>(
-        "SELECT closed_at IS NOT NULL AS closed FROM days WHERE day = $1::date FOR UPDATE",
-        [day],
-      );
-      if (locked.rows[0]?.closed !== false) throw new DayClosedError();
+      await this.lockDay(client, day, at);
       const result = await work(this.tx(client, day, at, kind));
       await client.query("COMMIT");
       return result;
@@ -135,7 +143,8 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
     }
   }
 
-  private tx(client: pg.PoolClient, day: string, at: Date, kind: EntryKind): PlanTx {
+  /** The entry operations of one day and kind on the caller's client; the day must be locked first (lockDay). */
+  tx(client: pg.PoolClient, day: string, at: Date, kind: EntryKind): PlanTx {
     const add = async (entry: NewStoredEntry): Promise<StoredEntry> => {
       // The day row is locked, so max(position) + 1 cannot race (ADR-017/C-002).
       const saved = await client.query<StoredEntry>(

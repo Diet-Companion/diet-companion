@@ -48,7 +48,7 @@ type ProductRow = {
   type: ProductType | null;
 };
 
-type RecordRow = ProductRow & { replaced_by: string | null; deleted_at: Date | null };
+type RecordRow = ProductRow & { replaced_by: string | null; deleted_at: Date | null; by_assistant?: boolean };
 
 /** Migration 001 columns, then the optional ones added by migration 003 and the type added by migration 009. */
 const COLUMNS =
@@ -56,6 +56,9 @@ const COLUMNS =
 
 /** The product columns plus the state columns added by migration 004. */
 const RECORD_COLUMNS = `${COLUMNS}, replaced_by, deleted_at`;
+
+/** RECORD_COLUMNS plus the assistant marker: true when an assistant_marks row names the product (ADR-034/C-016). */
+const MARKED_COLUMNS = `${RECORD_COLUMNS}, EXISTS (SELECT 1 FROM assistant_marks m WHERE m.target_type = 'product' AND m.target_id = products.id) AS by_assistant`;
 
 const INSERT_SQL = `INSERT INTO products (${COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING ${COLUMNS}`;
 
@@ -104,7 +107,11 @@ function toProduct(row: ProductRow): Product {
 }
 
 function toRecord(row: RecordRow): ProductRecord {
-  return { product: toProduct(row), state: { replaced_by: row.replaced_by, deleted_at: row.deleted_at } };
+  return {
+    product: toProduct(row),
+    state: { replaced_by: row.replaced_by, deleted_at: row.deleted_at },
+    ...(row.by_assistant === true ? { by_assistant: true } : {}),
+  };
 }
 
 function isNameShopViolation(error: unknown): boolean {
@@ -157,8 +164,30 @@ export class PostgresProductStore implements ProductStore {
     }
   }
 
+  /**
+   * The product, its shop_order row and its assistant_marks row on the caller's client and transaction (ADR-046/C-015).
+   * The caller owns BEGIN, COMMIT and ROLLBACK. It never reads the day (ADR-046/C-016). A repeat of name and shop throws
+   * DuplicateProductError and leaves the caller's transaction usable, because the insert runs under a savepoint.
+   */
+  async addMarkedOn(client: pg.PoolClient, product: NewProduct): Promise<Product> {
+    await client.query("SAVEPOINT add_product");
+    try {
+      const result = await client.query<ProductRow>(INSERT_SQL, insertValues(this.newId(), product));
+      const row = result.rows[0];
+      if (!row) throw new Error("insert returned no row");
+      await recordShop(client, product.shop);
+      await client.query("INSERT INTO assistant_marks (target_type, target_id) VALUES ('product', $1::text)", [row.id]);
+      await client.query("RELEASE SAVEPOINT add_product");
+      return toProduct(row);
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT add_product").catch(() => undefined);
+      if (isNameShopViolation(error)) throw new DuplicateProductError("duplicate name and shop");
+      throw error;
+    }
+  }
+
   async get(id: string): Promise<ProductRecord | undefined> {
-    const result = await this.pool.query<RecordRow>(`SELECT ${RECORD_COLUMNS} FROM products WHERE id = $1`, [id]);
+    const result = await this.pool.query<RecordRow>(`SELECT ${MARKED_COLUMNS} FROM products WHERE id = $1`, [id]);
     const row = result.rows[0];
     return row ? toRecord(row) : undefined;
   }
@@ -166,7 +195,7 @@ export class PostgresProductStore implements ProductStore {
   async listByState(state: ListState): Promise<ProductRecord[]> {
     const where = state === "selectable" ? SELECTABLE_SQL : "deleted_at IS NOT NULL";
     const result = await this.pool.query<RecordRow>(
-      `SELECT ${RECORD_COLUMNS} FROM products WHERE ${where} ORDER BY lower(name), lower(shop), id`,
+      `SELECT ${MARKED_COLUMNS} FROM products WHERE ${where} ORDER BY lower(name), lower(shop), id`,
     );
     return result.rows.map(toRecord);
   }
@@ -181,7 +210,7 @@ export class PostgresProductStore implements ProductStore {
     try {
       await client.query("BEGIN");
       const result = await client.query<RecordRow>(
-        `UPDATE products SET deleted_at = $2::timestamptz WHERE id = $1 AND ${SELECTABLE_SQL} RETURNING ${RECORD_COLUMNS}`,
+        `UPDATE products SET deleted_at = $2::timestamptz WHERE id = $1 AND ${SELECTABLE_SQL} RETURNING ${MARKED_COLUMNS}`,
         [id, at],
       );
       row = result.rows[0];
@@ -199,7 +228,7 @@ export class PostgresProductStore implements ProductStore {
   async restore(id: string): Promise<ProductRecord | undefined> {
     try {
       const result = await this.pool.query<RecordRow>(
-        `UPDATE products SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL AND replaced_by IS NULL RETURNING ${RECORD_COLUMNS}`,
+        `UPDATE products SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL AND replaced_by IS NULL RETURNING ${MARKED_COLUMNS}`,
         [id],
       );
       const row = result.rows[0];

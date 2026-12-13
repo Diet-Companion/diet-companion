@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import pg from "pg";
 import { PostgresConversationStore } from "./assistant/postgres-conversation-store.js";
+import { PostgresMessageStore } from "./assistant/postgres-message-store.js";
 import { buildApp } from "./app.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "./auth/postgres-auth-store.js";
 import { PostgresBalanceStore } from "./postgres-balance-store.js";
@@ -47,15 +48,19 @@ async function main(): Promise<void> {
     },
   );
 
+  const productStore = new PostgresProductStore(pool, randomUUID);
+  const planStore = new PostgresPlanStore(pool, randomUUID);
   const app = buildApp({
-    store: new PostgresProductStore(pool, randomUUID),
+    store: productStore,
     dishStore: new PostgresDishStore(pool, randomUUID),
     targetStore: new PostgresTargetStore(pool),
-    planStore: new PostgresPlanStore(pool, randomUUID),
+    planStore,
     balanceStore: new PostgresBalanceStore(pool),
     planningNotesStore: new PostgresPlanningNotesStore(pool),
     shoppingPlanStore: new PostgresShoppingPlanStore(pool, randomUUID),
     conversationStore: new PostgresConversationStore(pool, randomUUID),
+    // One transaction across the plan and product stores for the assistant's writes (ADR-046/C-015).
+    messageStore: new PostgresMessageStore(pool, planStore, productStore),
     shopOrder: () => readShopOrder(pool),
     timeZone,
     auth: {

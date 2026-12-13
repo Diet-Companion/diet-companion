@@ -54,6 +54,8 @@ export interface Product extends NewProduct {
   deleted?: boolean;
   /** True when it can be chosen for new plans and log entries, IF-001@1.2.0. */
   selectable?: boolean;
+  /** True when the assistant added the product (IF-001@2.3.0, optional); false or absent for every other product. */
+  by_assistant?: boolean;
 }
 
 /** The answer 400 product.type_invalid: the type is not one of the allowed values (IF-001@2.1.0). */
@@ -231,6 +233,7 @@ function parseProduct(raw: unknown): Product | null {
   if (typeof raw.counted_by_piece === "boolean") product.counted_by_piece = raw.counted_by_piece;
   if (typeof raw.deleted === "boolean") product.deleted = raw.deleted;
   if (typeof raw.selectable === "boolean") product.selectable = raw.selectable;
+  if (typeof raw.by_assistant === "boolean") product.by_assistant = raw.by_assistant;
   return product;
 }
 

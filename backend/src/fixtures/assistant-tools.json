@@ -8,5 +8,10 @@
     "name": "log_entries",
     "description": "Log food eaten today. Each entry is a meal, a product id from find_products and an amount: grams or pieces, a whole number of 1 or more. Only today can be logged. An entry the app refuses comes back as an error with its code; the other entries are still tried.",
     "input_schema": { "type": "object", "properties": { "entries": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": { "meal": { "type": "string", "enum": ["breakfast", "brunch", "lunch", "afternoon_snack", "dinner"] }, "product_id": { "type": "string" }, "grams": { "type": "integer", "minimum": 1 }, "pieces": { "type": "integer", "minimum": 1 } }, "required": ["meal", "product_id"], "additionalProperties": false } } }, "required": ["entries"], "additionalProperties": false }
+  },
+  {
+    "name": "add_product_from_lookup",
+    "description": "Add a product to the catalog from an online lookup by name. Give the product name and the shop the Owner named, and no nutrient values: the app looks them up. It saves at once, only when the name, the shop and calories, protein and fat are all known and plausible, and the product is not already in the catalog. The result is a data block with the saved values, or an error with its code: product.shop_missing, product.values_missing (with the missing values), product.implausible (with the value and its limit), product.duplicate_name_shop or lookup.unavailable.",
+    "input_schema": { "type": "object", "properties": { "name": { "type": "string", "minLength": 1 }, "shop": { "type": "string", "minLength": 1 } }, "required": ["name"], "additionalProperties": false }
   }
 ]

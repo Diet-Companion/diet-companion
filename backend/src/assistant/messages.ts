@@ -1,4 +1,4 @@
-import type { ConversationProvider } from "@diet-companion/label-reader";
+import type { ConversationProvider, ProductLookupProvider } from "@diet-companion/label-reader";
 import type { FastifyInstance } from "fastify";
 import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
 import type { BackendSpendMeter } from "../spend/meter.js";
@@ -7,6 +7,7 @@ import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
 import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
+import type { MessageStore } from "./message-store.js";
 import { MessageTransaction } from "./message-transaction.js";
 import { runTool } from "./tools.js";
 
@@ -22,6 +23,10 @@ export interface AssistantRouteDeps extends PlanRouteDeps {
   log: (message: string) => void;
   /** The spend meter that warns at the warn figure (ADR-035/C-024). Absent: spend_warning is always false. */
   spend?: BackendSpendMeter;
+  /** The lookup seam (CMP-003) that add_product_from_lookup reads through. Absent: the tool answers lookup.unavailable. */
+  lookupProvider?: ProductLookupProvider;
+  /** The message transaction seam across the plan and product stores (ADR-046/C-015). */
+  messages: MessageStore;
 }
 
 const FAILURE_TEXT: Record<FailureReason, string> = {
@@ -154,7 +159,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     };
     const earlier = await deps.conversations.turnsOf(today);
     const history = earlier.map((turn) => ({ role: turn.role === "owner" ? "user" : "assistant", content: turn.text }));
-    const tx = new MessageTransaction(deps.plans, today, receivedAt);
+    const tx = new MessageTransaction(deps.messages, today, receivedAt);
     let result: LoopResult;
     let warnMonth: string | undefined;
     try {
@@ -165,7 +170,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
           after: deps.after,
           maxToolCalls: deps.maxToolCalls,
           runId,
-          runTool: (name, input) => runTool({ deps, tx }, name, input),
+          runTool: (name, input) => runTool({ deps, tx, lookup: deps.lookupProvider, runId }, name, input),
         },
         history,
         text,
@@ -184,8 +189,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     }
 
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
-    const outcome = tx.savedIds.length > 0 ? "saved" : "answered";
-    const screenRef = outcome === "saved" ? `log:${today}` : null;
+    const outcome = tx.savedIds.length > 0 || tx.savedProductIds.length > 0 ? "saved" : "answered";
+    const screenRef = tx.savedIds.length > 0 ? `log:${today}` : null;
     const stored = await deps.conversations.append(
       today,
       { text, at: receivedAt },
