@@ -18,6 +18,8 @@ export interface Providers {
   lookupProvider?: ProductLookupProvider;
   completeProvider?: CompleteProvider;
   conversationProvider?: ConversationProvider;
+  /** The meter all the providers share; the app reads it for the $80 warning (ADR-035/C-024). */
+  meter?: BackendSpendMeter;
 }
 
 export interface ProviderDeps {
@@ -54,5 +56,6 @@ export function buildProviders(
     lookupProvider: createAnthropicLookupProvider(common),
     completeProvider: createAnthropicCompleter(common),
     conversationProvider: createConversationProvider(env, deps.log, meter),
+    meter,
   };
 }

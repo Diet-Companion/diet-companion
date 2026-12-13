@@ -13,6 +13,8 @@ export const LOOP_DEADLINE_MS = 60_000;
 export const DEFAULT_MAX_TOOL_CALLS = 20;
 
 export type FailureReason = "assistant.timeout" | "assistant.unavailable" | "assistant.unusable" | "assistant.save_failed";
+/** What ends a message without an answer: a failure, or the spend stop (provider.budget_stopped, ADR-035/C-022). */
+export type StopReason = FailureReason | "limit_reached";
 
 /** A timer that fires once after ms, and that can be cancelled. */
 export interface MessageTimer {
@@ -40,7 +42,7 @@ export interface LoopDeps {
   runTool: (name: unknown, input: unknown) => Promise<ToolResult>;
 }
 
-export type LoopResult = { ok: true; text: string } | { ok: false; reason: FailureReason };
+export type LoopResult = { ok: true; text: string } | { ok: false; reason: StopReason };
 
 const REASONS: Record<ConverseOutcomeCode, FailureReason> = {
   "provider.timeout": "assistant.timeout",
@@ -50,9 +52,14 @@ const REASONS: Record<ConverseOutcomeCode, FailureReason> = {
   "provider.malformed": "assistant.unusable",
 };
 
-type Step = { ok: true; content: ConverseBlock[]; stopReason: string } | { ok: false; reason: FailureReason };
+type Step = { ok: true; content: ConverseBlock[]; stopReason: string } | { ok: false; reason: StopReason };
 
-const failed = (reason: FailureReason): { ok: false; reason: FailureReason } => ({ ok: false, reason });
+const failed = (reason: StopReason): { ok: false; reason: StopReason } => ({ ok: false, reason });
+
+/** True for the error a metered provider throws when the spend meter refuses a call (ADR-035/C-022). */
+function isBudgetStop(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "provider.budget_stopped";
+}
 
 /** One call, raced against the time left. No retry. An answer at or after 60 s from receipt is too late. */
 async function callOnce(deps: LoopDeps, request: ConverseRequest, receivedAt: Date): Promise<Step> {
@@ -63,11 +70,11 @@ async function callOnce(deps: LoopDeps, request: ConverseRequest, receivedAt: Da
   try {
     const call = (async () => deps.provider.converse(request, deps.runId, left))().then(
       (answer) => ({ kind: "answer" as const, answer }),
-      () => ({ kind: "threw" as const }),
+      (error: unknown) => ({ kind: "threw" as const, stopped: isBudgetStop(error) }),
     );
     const won = await Promise.race([call, timer.fired.then(() => ({ kind: "timeout" as const }))]);
     if (won.kind === "timeout") return failed("assistant.timeout");
-    if (won.kind === "threw") return failed("assistant.unavailable");
+    if (won.kind === "threw") return failed(won.stopped ? "limit_reached" : "assistant.unavailable");
     if (elapsed() >= LOOP_DEADLINE_MS) return failed("assistant.timeout");
     const answer = won.answer;
     if (!answer.ok) return failed(REASONS[answer.code]);
@@ -89,6 +96,7 @@ function finalText(content: readonly ConverseBlock[]): string {
  * The conversation loop (ADR-044/C-001, C-004, C-005). `history` is today's earlier turns as text turns. A new messages
  * array is built for every call and an assistant turn's blocks are sent back unchanged, so a request already given to the
  * provider is never touched. The loop saves nothing itself: the tools write through the message transaction.
+ * A refused call, on the first turn or a later one, ends the message as limit_reached.
  */
 export async function runLoop(
   deps: LoopDeps,
