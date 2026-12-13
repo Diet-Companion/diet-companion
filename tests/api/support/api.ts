@@ -1,12 +1,25 @@
 // API test support (S-QA-004 API layer, S-TESTAB-002/-004/-008). Every test file gets its own PostgreSQL schema,
 // migrated from scratch, and the real backend built in-process with the real stores and the real Owner login.
 // External services are faked at their seams: the label provider (CMP-003), the lookup provider, the Claude
-// complete() provider and the clock.
+// complete() provider, the Claude conversation provider and the clock. The spend meter is the real BackendSpendMeter
+// over an in-memory spend store (the spend option).
 // Needs DATABASE_URL, a throwaway test database (CI's integration job provides one).
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { CompleteProvider, LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
-import { createFakeCompleter, type FakeCompleteAnswer, type FakeCompleteCall } from "@diet-companion/label-reader/testing";
+import {
+  createFakeCompleter,
+  createFakeConversation,
+  createFakeLabelProvider,
+  createFakeLookupProvider,
+  type FakeCompleteAnswer,
+  type FakeCompleteCall,
+  type FakeConversation,
+  type FakeConverseCall,
+  type FakeConverseTurn,
+  type FakeLabelProvider,
+  type FakeLookupProvider,
+} from "@diet-companion/label-reader/testing";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { buildApp } from "../../../backend/src/app.js";
@@ -15,12 +28,33 @@ import { PostgresSessionStore, PostgresThrottleStore } from "../../../backend/sr
 import { runMigrations } from "../../../backend/src/migrate.js";
 import { PostgresDishStore } from "../../../backend/src/postgres-dish-store.js";
 import { PostgresProductStore } from "../../../backend/src/postgres-store.js";
+import { BackendSpendMeter, type PriceTable } from "../../../backend/src/spend/meter.js";
+import { InMemorySpendStore } from "../../../backend/src/spend/spend-store.js";
 
 /** Cheap scrypt parameters: the test Owner password is synthetic and lives for one test file. */
 const TEST_SCRYPT = { N: 1024, r: 8, p: 1 };
 
+/** One input token costs one micro-dollar at this made-up price, so a call of N dollars reports N million input tokens. */
+const SPEND_MODEL = "test-model";
+const SPEND_PRICES: PriceTable = { [SPEND_MODEL]: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } };
+const microUsd = (dollars: number): number => Math.round(dollars * 1_000_000);
+
 /** What the fake lookup provider finds for one name: the values found (keys left out are not found). */
 export type LookupFound = Partial<LookupValues>;
+/**
+ * The month's spend, seeded into an in-memory spend store behind the real BackendSpendMeter. No API sets the spend, so
+ * this is test-double setup like the fakes. Every other piece of data goes through the API.
+ */
+export interface SpendOptions {
+  /** The month's starting figure in dollars: one seeded row, recorded at the clock's now. */
+  startDollars: number;
+  /** The month's 'warned' flag is already set. Default: not set. */
+  warned?: boolean;
+  /** What every call of every fake charges, in dollars. Default 0. A converse reply that carries its own usage keeps it. */
+  callDollars?: number;
+  /** The IANA zone of the spend setting; the month starts at 00:00 on the 1st in it. Default Europe/Berlin. */
+  timeZone?: string;
+}
 
 export interface ApiOptions {
   /** What the fake label provider reads from any photo, or an error it throws. Default: no provider. */
@@ -28,6 +62,7 @@ export interface ApiOptions {
   /**
    * The fake lookup provider: found values per name (letter case and extra spaces ignored; a name not listed, or a
    * key left out, is not found), or an Error that makes every lookup fail. Default: no provider.
+   * An Error is not supported together with the spend option.
    */
   lookup?: Record<string, LookupFound> | Error;
   /**
@@ -36,21 +71,35 @@ export interface ApiOptions {
    * the text "{}". Default: no provider, so a suggestion gives suggestion.unavailable.
    */
   complete?: readonly FakeCompleteAnswer[];
+  /**
+   * The scripted fake conversation provider of the assistant (the testing entry's createFakeConversation), wired into
+   * the app's conversationProvider. One turn per model call, in order; a call after the script is used up throws.
+   * Default: no provider, so a message fails with assistant.unavailable.
+   */
+  converse?: readonly FakeConverseTurn[];
+  /**
+   * The spend meter and its month. The meter is passed to buildApp as spendMeter and shared by every fake, so the stop
+   * and the warning work as in production. Default: no meter, so the fakes are not metered and no warning is given.
+   */
+  spend?: SpendOptions;
   /** The clock seam. Default: the system clock. */
   now?: () => Date;
 }
-
 export interface Api {
   app: FastifyInstance;
   /** The synthetic Owner password of this file's app. */
   password: string;
   /** How many times the fake lookup provider has been called. */
   readonly lookupCalls: number;
+  /** How many times the fake label provider has been called. */
+  readonly labelCalls: number;
   /**
    * Every call the fake complete() provider has received since the last script, in order, with the instruction and
    * the payload (a JSON document) exactly as received, the run id and the deadline. Empty without the complete option.
    */
   readonly completeCalls: readonly FakeCompleteCall[];
+  /** Every request the fake conversation provider has received, in order. Empty without the converse option. */
+  readonly converseCalls: readonly FakeConverseCall[];
   /**
    * Replaces the script of the fake complete() provider and forgets the calls recorded so far. Needs the complete
    * option. Use it when the answer holds ids that exist only after the test has created its data.
@@ -88,48 +137,104 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
   const pool = new pg.Pool({ connectionString: url, options: pgOptions, max: 4 });
 
   const password = randomBytes(12).toString("hex");
-  const labelProvider: LabelProvider | undefined =
-    options.label === undefined
-      ? undefined
-      : {
-          readLabel: async () => {
-            if (options.label instanceof Error) throw options.label;
-            return { ...(options.label as LabelValues) };
-          },
-        };
+
+  // The spend meter: the real BackendSpendMeter over an in-memory store seeded with the month's starting figure.
+  const spendOptions = options.spend;
+  const spendZone = spendOptions?.timeZone ?? "Europe/Berlin";
+  const spendClock = options.now ?? ((): Date => new Date());
+  let meter: BackendSpendMeter | undefined;
+  if (spendOptions !== undefined) {
+    const store = new InMemorySpendStore(spendZone);
+    let rowNo = 0;
+    meter = new BackendSpendMeter({
+      store,
+      prices: SPEND_PRICES,
+      model: SPEND_MODEL,
+      clock: spendClock,
+      newId: () => `spend-row-${++rowNo}`,
+    });
+    await store.add({
+      id: "spend-seed",
+      recordedAt: spendClock(),
+      costMicroUsd: microUsd(spendOptions.startDollars),
+      model: SPEND_MODEL,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    });
+    if (spendOptions.warned) await store.setWarnedMonth(await meter.currentMonth());
+  }
+  const callUsage = { inputTokens: microUsd(spendOptions?.callDollars ?? 0) };
+  const meterOptions = meter === undefined ? {} : { meter, usage: callUsage };
+
+  let labelCalls = 0;
+  let metered: FakeLabelProvider | undefined;
+  let labelProvider: LabelProvider | undefined;
+  if (options.label !== undefined) {
+    if (meter !== undefined) {
+      metered = createFakeLabelProvider(options.label, meterOptions);
+      labelProvider = metered;
+    } else {
+      labelProvider = {
+        readLabel: async () => {
+          labelCalls += 1;
+          if (options.label instanceof Error) throw options.label;
+          return { ...(options.label as LabelValues) };
+        },
+      };
+    }
+  }
 
   let lookupCalls = 0;
   const lookupOption = options.lookup;
-  const scripted = new Map<string, LookupFound>();
-  if (lookupOption !== undefined && !(lookupOption instanceof Error)) {
-    for (const [name, found] of Object.entries(lookupOption)) scripted.set(lookupKey(name), found);
+  let meteredLookup: FakeLookupProvider | undefined;
+  let lookupProvider: ProductLookupProvider | undefined;
+  if (lookupOption !== undefined) {
+    if (meter !== undefined) {
+      if (lookupOption instanceof Error) throw new Error("a lookup Error is not supported with the spend option");
+      meteredLookup = createFakeLookupProvider(lookupOption, meterOptions);
+      lookupProvider = meteredLookup;
+    } else {
+      const scripted = new Map<string, LookupFound>();
+      if (!(lookupOption instanceof Error)) {
+        for (const [name, found] of Object.entries(lookupOption)) scripted.set(lookupKey(name), found);
+      }
+      lookupProvider = {
+        lookupProduct: async (name: string): Promise<LookupValues> => {
+          lookupCalls += 1;
+          if (lookupOption instanceof Error) throw lookupOption;
+          const found = scripted.get(lookupKey(name)) ?? {};
+          return {
+            calories: found.calories ?? null,
+            protein: found.protein ?? null,
+            fat: found.fat ?? null,
+            carbohydrate: found.carbohydrate ?? null,
+            sugars: found.sugars ?? null,
+            fibre: found.fibre ?? null,
+            salt: found.salt ?? null,
+          };
+        },
+      };
+    }
   }
-  const lookupProvider: ProductLookupProvider | undefined =
-    lookupOption === undefined
-      ? undefined
-      : {
-          lookupProduct: async (name: string): Promise<LookupValues> => {
-            lookupCalls += 1;
-            if (lookupOption instanceof Error) throw lookupOption;
-            const found = scripted.get(lookupKey(name)) ?? {};
-            return {
-              calories: found.calories ?? null,
-              protein: found.protein ?? null,
-              fat: found.fat ?? null,
-              carbohydrate: found.carbohydrate ?? null,
-              sugars: found.sugars ?? null,
-              fibre: found.fibre ?? null,
-              salt: found.salt ?? null,
-            };
-          },
-        };
 
   // The Claude seam: a delegating provider, so scriptComplete can swap the fake without rebuilding the app.
-  let completer = createFakeCompleter(options.complete ?? []);
+  const makeCompleter = (script: readonly FakeCompleteAnswer[]) => createFakeCompleter(script, meterOptions);
+  let completer = makeCompleter(options.complete ?? []);
   const completeProvider: CompleteProvider | undefined =
     options.complete === undefined
       ? undefined
       : { complete: (...args: Parameters<CompleteProvider["complete"]>) => completer.complete(...args) };
+
+  // The assistant's model seam. A reply turn without its own usage reports the per-call charge of the spend option.
+  let conversation: FakeConversation | undefined;
+  if (options.converse !== undefined) {
+    const turns: FakeConverseTurn[] = options.converse.map((turn) =>
+      meter !== undefined && "content" in turn && turn.usage === undefined ? { ...turn, usage: callUsage } : turn,
+    );
+    conversation = createFakeConversation(turns, meter === undefined ? {} : { meter });
+  }
 
   const app = buildApp({
     store: new PostgresProductStore(pool, randomUUID),
@@ -142,6 +247,9 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     labelProvider,
     lookupProvider,
     completeProvider,
+    conversationProvider: conversation,
+    spendMeter: meter,
+    ...(meter === undefined ? {} : { timeZone: spendZone }),
     clock: options.now,
   });
   await app.ready();
@@ -154,14 +262,20 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     app,
     password,
     get lookupCalls() {
-      return lookupCalls;
+      return meteredLookup === undefined ? lookupCalls : meteredLookup.calls.length;
+    },
+    get labelCalls() {
+      return metered === undefined ? labelCalls : metered.calls.length;
     },
     get completeCalls() {
       return completer.calls;
     },
+    get converseCalls() {
+      return conversation === undefined ? [] : conversation.calls;
+    },
     scriptComplete(script) {
       if (options.complete === undefined) throw new Error("scriptComplete needs the complete option");
-      completer = createFakeCompleter(script);
+      completer = makeCompleter(script);
     },
     async login() {
       const res = await app.inject({ method: "POST", url: "/auth/login", payload: { password } });
