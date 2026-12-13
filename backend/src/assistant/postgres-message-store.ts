@@ -26,6 +26,9 @@ export class PostgresMessageStore implements MessageStore {
           entries ??= this.plans.lockDay(client, day, at).then(() => this.plans.tx(client, day, at, "log"));
           return entries;
         },
+        markEntry: async (entryId) => {
+          await client.query("INSERT INTO assistant_marks (target_type, target_id) VALUES ('entry', $1::text)", [entryId]);
+        },
         addProduct: (product) => this.products.addMarkedOn(client, product),
       };
       const result = await work(handle);

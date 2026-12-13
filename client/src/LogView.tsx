@@ -43,6 +43,12 @@ function subjectText(s: PlanSubject): string {
   return `${s.name}${markOf(s)}`;
 }
 
+/** The same marker the catalog screen shows on a product the assistant added (REQ-026/AC-003). */
+function AssistantMark(props: { entry: LogEntry }) {
+  if (props.entry.byAssistant !== true) return null;
+  return <small data-testid={`log-assistant-mark-${props.entry.id}`}>added by assistant</small>;
+}
+
 type RowProps = { entry: LogEntry; edit: string | undefined } & Pick<LogViewProps, "busy" | "onEdit" | "onChange" | "onRemove">;
 
 function EntryRow(props: RowProps) {
@@ -53,6 +59,7 @@ function EntryRow(props: RowProps) {
     return (
       <li data-testid={`log-entry-row-${entry.id}`} data-kind="dish">
         <span>{subjectText(entry.dish)}</span>
+        <AssistantMark entry={entry} />
         <button type="button" disabled={props.busy} onClick={() => props.onRemove(entry)} data-testid={`log-entry-remove-${entry.id}`}>
           Remove
         </button>
@@ -62,6 +69,7 @@ function EntryRow(props: RowProps) {
   return (
     <li data-testid={`log-entry-row-${entry.id}`}>
       <span>{entry.product ? subjectText(entry.product) : ""}</span>
+      <AssistantMark entry={entry} />
       <input
         type="text"
         inputMode="numeric"

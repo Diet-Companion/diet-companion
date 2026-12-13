@@ -4,6 +4,16 @@ import type { MessageHandle, MessageStore } from "./message-store.js";
 
 class RolledBack extends Error {}
 
+/** A plan store that keeps assistant_marks rows for entries, as the in-memory one does. */
+interface MarksEntries {
+  /** Adds the mark and returns the step that takes it back. */
+  markAssistant(id: string): () => void;
+}
+
+function canMark(plans: PlanStore): plans is PlanStore & MarksEntries {
+  return typeof (plans as Partial<MarksEntries>).markAssistant === "function";
+}
+
 /** The entry session of one run: held open on the plan store's mutate until the run settles. */
 interface Session {
   settle?: (commit: boolean) => void;
@@ -13,9 +23,9 @@ interface Session {
 
 /**
  * The handle on in-memory stores (ADR-046/C-017). Entry operations go through the plan store's mutate of the day with
- * kind log, opened on the first entries() call; product operations keep an undo step each, so a rollback restores the
- * products, shop_order and assistant_marks. Without a product store it serves entry operations only, which is how an
- * app with a plan store that offers only mutate keeps working.
+ * kind log, opened on the first entries() call; product and mark operations keep an undo step each, so a rollback
+ * restores the products, shop_order and assistant_marks. Without a product store it serves entry operations only, which
+ * is how an app with a plan store that offers only mutate keeps working; such a plan store keeps no entry marks.
  */
 export class InMemoryMessageStore implements MessageStore {
   constructor(
@@ -46,6 +56,9 @@ export class InMemoryMessageStore implements MessageStore {
           void finished.then(undefined, reject);
         });
         return session.entries;
+      },
+      markEntry: async (entryId) => {
+        if (canMark(this.plans)) undo.push(this.plans.markAssistant(entryId));
       },
       addProduct: async (product) => {
         if (!this.products) throw new Error("this store has no product operations");

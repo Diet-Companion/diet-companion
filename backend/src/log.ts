@@ -34,6 +34,7 @@ export function isLoggable(date: string, today: string): boolean {
  * The log sheet of a day (IF-001@2.0.0 DaySheet of kind log). Used by getDayLog and by closeDay.
  * has_plan says which meals have a plan (REQ-014/AC-013). The meal totals and the result come from log entries only
  * (REQ-010/AC-007); a closed day uses its stored ranges (REQ-010/AC-014).
+ * An entry the assistant saved carries by_assistant true (IF-001@2.3.0, ADR-034/C-016); every other entry has no field.
  */
 export async function buildLogSheet(deps: PlanRouteDeps, date: string, today: string) {
   const log = await deps.plans.read(date, "log");
@@ -42,7 +43,10 @@ export async function buildLogSheet(deps: PlanRouteDeps, date: string, today: st
   const meals = [];
   for (const meal of MEALS) {
     const entries = [];
-    for (const entry of log.entries.filter((e) => e.meal === meal)) entries.push(await toEntryResponse(deps, entry));
+    for (const entry of log.entries.filter((e) => e.meal === meal)) {
+      const response = await toEntryResponse(deps, entry);
+      entries.push(entry.by_assistant === true ? { ...response, by_assistant: true } : response);
+    }
     meals.push({ meal, has_plan: plan.entries.some((e) => e.meal === meal), entries, totals: parts.meals[meal] });
   }
   return {

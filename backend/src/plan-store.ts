@@ -20,10 +20,12 @@ export interface StoredEntry {
   grams: number | null;
   pieces: number | null;
   from_dish_id: string | null;
+  /** True when an assistant_marks row names the entry (ADR-034/C-016). Set by day reads only; absent for every other entry. */
+  by_assistant?: boolean;
 }
 
 /** An entry to add. The store generates the id and takes the next position in the day and meal (ADR-017/C-002). */
-export type NewStoredEntry = Omit<StoredEntry, "id" | "position">;
+export type NewStoredEntry = Omit<StoredEntry, "id" | "position" | "by_assistant">;
 
 /** The day is closed, so nothing about it changes (R-013, ADR-019/C-002, IF-001 day.closed). */
 export class DayClosedError extends Error {}
