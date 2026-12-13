@@ -77,22 +77,28 @@ async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopR
 }
 
 /**
- * The reply of a message that saved entries: the server's lines and day totals first (REQ-026/AC-002), then the model's
- * own words, such as a question about an item that was not saved. The entries are committed by now, so a failure to
- * build the block sends the model's words alone.
+ * The reply of a message: the server's lines and day totals first when entries were saved (REQ-026/AC-002), then the
+ * server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then the model's own words, such as
+ * a question about an item that was not saved. The entries are committed by now, so a failure to build the block sends
+ * the other parts alone. `day` is the day the entries went to.
  */
 async function replyText(
   deps: PlanRouteDeps,
-  today: string,
+  day: string,
   savedIds: readonly string[],
+  notices: readonly string[],
   modelText: string,
 ): Promise<string> {
-  if (savedIds.length === 0) return modelText;
-  try {
-    return `${await savedEntriesBlock(deps, today, savedIds)}\n\n${modelText}`;
-  } catch {
-    return modelText;
+  const parts: string[] = [];
+  if (savedIds.length > 0) {
+    try {
+      parts.push(await savedEntriesBlock(deps, day, savedIds));
+    } catch {
+      // The model's words alone.
+    }
   }
+  parts.push(...notices, modelText);
+  return parts.join("\n\n");
 }
 
 /**
@@ -209,9 +215,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     }
 
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
+    // The entries went to one day, today unless the message named an earlier one (REQ-026/AC-014).
     const outcome = tx.savedIds.length > 0 || tx.savedProductIds.length > 0 ? "saved" : "answered";
-    const screenRef = tx.savedIds.length > 0 ? `log:${today}` : null;
-    const answer = await replyText(deps, today, tx.savedIds, result.text);
+    const loggedDay = tx.entryDay ?? today;
+    const screenRef = tx.savedIds.length > 0 ? `log:${loggedDay}` : null;
+    const answer = await replyText(deps, loggedDay, tx.savedIds, tx.notices, result.text);
     const stored = await deps.conversations.append(
       today,
       { text, at: receivedAt },

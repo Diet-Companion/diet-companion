@@ -6,8 +6,13 @@
   },
   {
     "name": "log_entries",
-    "description": "Log food eaten today. Each entry is a meal, a product id from find_products and an amount: grams or pieces, a whole number of 1 or more. Only today can be logged. An entry the app refuses comes back as an error with its code; the other entries are still tried.",
-    "input_schema": { "type": "object", "properties": { "entries": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": { "meal": { "type": "string", "enum": ["breakfast", "brunch", "lunch", "afternoon_snack", "dinner"] }, "product_id": { "type": "string" }, "grams": { "type": "integer", "minimum": 1 }, "pieces": { "type": "integer", "minimum": 1 } }, "required": ["meal", "product_id"], "additionalProperties": false } } }, "required": ["entries"], "additionalProperties": false }
+    "description": "Log food eaten, to today by default or to an earlier day with day_offset (0 today, -1 yesterday, -2 the day before). Each entry is a meal, a product id from find_products and an amount: grams or pieces, a whole number of 1 or more. Only today and earlier days can be logged: a day after today comes back as day.future and a closed day as day.closed, and nothing is saved for either. One message logs to one day. An entry the app refuses comes back as an error with its code, such as piece_without_weight for a count of a product with no piece weight; the other entries are still tried.",
+    "input_schema": { "type": "object", "properties": { "entries": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": { "meal": { "type": "string", "enum": ["breakfast", "brunch", "lunch", "afternoon_snack", "dinner"] }, "product_id": { "type": "string" }, "grams": { "type": "integer", "minimum": 1 }, "pieces": { "type": "integer", "minimum": 1 } }, "required": ["meal", "product_id"], "additionalProperties": false } }, "day_offset": { "type": "integer", "minimum": -3650, "maximum": 3650 } }, "required": ["entries"], "additionalProperties": false }
+  },
+  {
+    "name": "log_dish",
+    "description": "Log a saved dish by name to a meal: the app saves one entry for each line of the dish and no whole-dish entry. Takes the same day_offset as log_entries. An error comes back with its code: dish.not_found, dish.ambiguous (with the names in a data block), entry.invalid, day.closed or day.future.",
+    "input_schema": { "type": "object", "properties": { "meal": { "type": "string", "enum": ["breakfast", "brunch", "lunch", "afternoon_snack", "dinner"] }, "dish_name": { "type": "string", "minLength": 1 }, "day_offset": { "type": "integer", "minimum": -3650, "maximum": 3650 } }, "required": ["meal", "dish_name"], "additionalProperties": false }
   },
   {
     "name": "add_product_from_lookup",

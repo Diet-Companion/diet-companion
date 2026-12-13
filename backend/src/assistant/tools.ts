@@ -1,9 +1,9 @@
 import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
 import { DayClosedError, isMeal, type Meal } from "../plan-store.js";
-import { EntryRefused, type PlanRouteDeps } from "../plan.js";
+import { DishPickRefused, EntryRefused, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
-import type { MessageTransaction } from "./message-transaction.js";
+import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
 
 /** A save threw something other than a refusal: the message ends as assistant.save_failed. */
 export class SaveFailedError extends Error {}
@@ -23,7 +23,10 @@ export interface ToolContext {
 }
 
 const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
+const DISH_KEYS: readonly string[] = ["meal", "dish_name", "day_offset"];
 const PRODUCT_KEYS: readonly string[] = ["name", "shop"];
+/** The days a log call may name, counted from today. A day after today is refused, but the call is read. */
+const MAX_OFFSET = 3650;
 /** The values every add needs, and the R-031 limits per 100 g of the assistant's adds (an exact limit is allowed). */
 const NUTRIENTS = ["calories", "protein", "fat"] as const;
 const LIMITS: Record<(typeof NUTRIENTS)[number], number> = { calories: 900, protein: 100, fat: 100 };
@@ -38,7 +41,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** The entries of a log_entries input when it fits the tool's schema, else undefined. */
 function readEntries(input: unknown): Array<{ meal: Meal; body: Record<string, unknown> }> | undefined {
-  if (!isRecord(input) || Object.keys(input).some((key) => key !== "entries")) return undefined;
+  if (!isRecord(input) || Object.keys(input).some((key) => key !== "entries" && key !== "day_offset")) return undefined;
   const raw = input.entries;
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: Array<{ meal: Meal; body: Record<string, unknown> }> = [];
@@ -51,6 +54,49 @@ function readEntries(input: unknown): Array<{ meal: Meal; body: Record<string, u
     out.push({ meal, body: item });
   }
   return out;
+}
+
+/** The day offset of a log call: 0 when absent, else a whole number within the limit; undefined when it does not fit. */
+function readOffset(input: Record<string, unknown>): number | undefined {
+  const value = input.day_offset;
+  if (value === undefined) return 0;
+  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= MAX_OFFSET ? value : undefined;
+}
+
+function shiftDay(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** The server's plain lines for a refused day (REQ-026/AC-012, AC-013, AC-015). */
+const closedNotice = (day: string): string =>
+  `The day ${day} is closed, so nothing was saved to it. You can view it on the log screen for ${day}.`;
+const futureNotice = (day: string): string =>
+  `The assistant logs only to today or earlier days, so nothing was saved for ${day}.`;
+
+function note(ctx: ToolContext, text: string): void {
+  if (!ctx.tx.notices.includes(text)) ctx.tx.notices.push(text);
+}
+
+/** The day a log call names, or the refusal: a day after today saves nothing (R-013, REQ-026/AC-015). */
+function targetDay(ctx: ToolContext, offset: number): { day: string } | { refusal: ToolResult } {
+  const day = shiftDay(ctx.tx.day, offset);
+  if (day > ctx.tx.day) {
+    note(ctx, futureNotice(day));
+    return { refusal: refusal({ error: "day.future", date: day }) };
+  }
+  return { day };
+}
+
+/** The refusal of a closed day, or of a second day in one message; undefined for any other error. */
+function dayFailure(ctx: ToolContext, error: unknown, day: string): ToolResult | undefined {
+  if (error instanceof DayClosedError) {
+    note(ctx, closedNotice(day));
+    return refusal({ error: "day.closed", date: day });
+  }
+  if (error instanceof OneDayPerMessageError) return refusal({ error: "day.one_per_message" });
+  return undefined;
 }
 
 /** find_products (read only): the names go to the model inside a delimited data block (ADR-044/C-006). */
@@ -76,27 +122,67 @@ async function findProducts(ctx: ToolContext, input: unknown): Promise<ToolResul
 }
 
 /**
- * log_entries: each entry goes through addEntryWork inside the message transaction (ADR-044/C-002). A refused entry is
- * reported with its code and the others are still tried; a closed today refuses the call. Any other failure is a save
- * failure and ends the message.
+ * log_entries: each entry goes through addEntryWork inside the message transaction (ADR-044/C-002). The call names a
+ * day as an offset from today: a later day saves nothing, a closed day refuses the call (R-013). A refused entry is
+ * reported with its code and the others are still tried. Any other failure is a save failure and ends the message.
  */
 async function logEntries(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const entries = readEntries(input);
-  if (!entries) return refusal({ error: "tool.input_invalid" });
+  const offset = entries && isRecord(input) ? readOffset(input) : undefined;
+  if (!entries || offset === undefined) return refusal({ error: "tool.input_invalid" });
+  const target = targetDay(ctx, offset);
+  if ("refusal" in target) return target.refusal;
   const results: unknown[] = [];
   let refused = false;
   for (const [index, entry] of entries.entries()) {
     try {
-      const saved = await ctx.tx.addEntry(ctx.deps, entry.body, entry.meal);
+      const saved = await ctx.tx.addEntry(ctx.deps, entry.body, entry.meal, target.day);
       results.push({ index, saved_entry_id: saved.id });
     } catch (error) {
-      if (error instanceof DayClosedError) return refusal({ error: "day.closed" });
+      const stopped = dayFailure(ctx, error, target.day);
+      if (stopped) return stopped;
       if (!(error instanceof EntryRefused)) throw new SaveFailedError("a save failed");
       refused = true;
       results.push({ index, error: "entry.invalid", reasons: error.reasons });
     }
   }
   return refused ? refusal({ results }) : result({ results });
+}
+
+/**
+ * log_dish: a saved dish by name becomes one product entry per dish line, as the log screen's dish prefill does (R-007,
+ * REQ-026/AC-016). A name that matches no dish or more than one saves nothing. Dish names go back inside a data block.
+ */
+async function logDish(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).some((key) => !DISH_KEYS.includes(key))) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const meal: unknown = input.meal;
+  const needle = typeof input.dish_name === "string" ? input.dish_name.trim().toLowerCase() : "";
+  const offset = readOffset(input);
+  if (!isMeal(meal) || needle === "" || offset === undefined) return refusal({ error: "tool.input_invalid" });
+  const target = targetDay(ctx, offset);
+  if ("refusal" in target) return target.refusal;
+  const named = (await ctx.deps.dishes.listByState("selectable")).filter((record) =>
+    record.dish.name.toLowerCase().includes(needle),
+  );
+  const exact = named.filter((record) => record.dish.name.toLowerCase() === needle);
+  const found = exact.length > 0 ? exact : named;
+  const only = found[0];
+  if (!only) return refusal({ error: "dish.not_found" });
+  if (found.length > 1) {
+    const names = JSON.stringify(found.map((record) => record.dish.name)).replaceAll("<", "&lt;");
+    return { content: `${JSON.stringify({ error: "dish.ambiguous" })}<data kind="dishes">${names}</data>`, isError: true };
+  }
+  try {
+    const saved = await ctx.tx.addDish(ctx.deps, only.dish.id, meal, target.day);
+    return result({ results: saved.map((entry, index) => ({ index, saved_entry_id: entry.id })) });
+  } catch (error) {
+    const stopped = dayFailure(ctx, error, target.day);
+    if (stopped) return stopped;
+    if (error instanceof DishPickRefused) return refusal({ error: "entry.invalid", reasons: error.reasons, lines: error.lines });
+    throw new SaveFailedError("a save failed");
+  }
 }
 
 function foundNumber(value: number | null | undefined): number | undefined {
@@ -174,6 +260,7 @@ async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<T
 export async function runTool(ctx: ToolContext, name: unknown, input: unknown): Promise<ToolResult> {
   if (name === "find_products") return findProducts(ctx, input);
   if (name === "log_entries") return logEntries(ctx, input);
+  if (name === "log_dish") return logDish(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }
