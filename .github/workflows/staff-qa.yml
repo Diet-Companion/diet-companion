@@ -1,4 +1,7 @@
-# Staff test engineer, test-gen-api, stage 1: advisory, comments and a patch artifact only (S-GEN-052, S-QA-018).
+# Staff test engineer, test-gen-api. The stage comes from .staff/stages.yml on the default branch (S-GEN-050):
+#   stage 1  advisory: comments and a patch artifact only (S-GEN-052, S-QA-018);
+#   stage 2  proposing: tests that pass the work sandbox are pushed to agent/test-gen-api/<issue> and opened
+#            as a PR to the default branch, which the human fully reviews and merges (S-GEN-052).
 #
 # HUMAN-AUTHORED. Only the human edits and merges this file (S-GEN-025, G2).
 # Agents never change workflows.
@@ -12,15 +15,21 @@
 #   work   The work sandbox (S-QA-017): no secrets and no write token, a throwaway PostgreSQL service. Applies
 #          the proposed tests to the default branch, saves the patch before any of them runs, then runs the
 #          layer's sandbox commands from .staff/tests.yml on the base and on the change.
-#   write  Holds the only write credential: the staff-qa App token with issues:write (S-QA-003). It renders
-#          one comment per draft (S-QA-018) and requirement-defect items on the requirement's own ticket.
+#   publish  Stage 2 only, and only when the sandbox passed. The staff-qa App token with contents,
+#          pull-requests and issues write. Applies the saved patch (git apply: data, never run) to the base
+#          commit the sandbox tested, pushes it without force, and opens or updates the PR. Title and body
+#          are rendered from validated fields (S-SEC-002). The App can't merge: main requires an approving
+#          review, which only the human gives.
+#   write  The staff-qa App token with issues:write (S-QA-003). It renders one comment per draft (S-QA-018),
+#          linking the PR at stage 2, and requirement-defect items on the requirement's own ticket.
 #   record The record level (S-DEVOPS-060), only when vars.RECORD_ENABLED is 'true': the write job seals
 #          the final run record at RECORD_STAFF_SHA, and the record job opens it and appends it to
 #          the ledger. A failed seal fails the record job, never the agent's own jobs.
 #
 # Starts when an operator applies `qa:tests` to an issue that names the REQ or ACs (and `Layer: api`), or
 # comments `/qa` on it (an answer). When a draft fails the sandbox, the write job dispatches this workflow
-# again for the same issue, at most FIXUP_ROUNDS times (S-QA-024). Triggers from Developer PRs come later.
+# again for the same issue, at most FIXUP_ROUNDS times (S-QA-024). At stage 2 a later round updates the same
+# PR. Rounds started by a review or a failing check on that PR, and triggers from Developer PRs, come later.
 # Never runs on pull requests. Tracker text reaches scripts only through env and files.
 name: staff-qa
 
@@ -45,7 +54,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: dd6575c61c583f47ab580214f9b29dfdde664133
+  STAFF_SHA: d91f5c3fc09ba29fc8d16c4e19aa2ecee8e6a551
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -61,6 +70,8 @@ env:
   # S-QA-024 starting value: at most 2 more runs per draft.
   FIXUP_ROUNDS: "2"
   MODEL: ${{ vars.QA_MODEL || 'claude-sonnet-5-5' }}
+  # Demotion ceilings written by the ops stage job, as JSON {"<agent>/<area>": stage} (S-GEN-050).
+  STAGE_CEILINGS: ${{ vars.STAGE_CEILINGS }}
   RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 
 # One run per issue, queued, never cancelled in progress. Unrelated issue events go to their own
@@ -172,6 +183,7 @@ jobs:
       ok: ${{ steps.result.outputs.ok }}
       reason: ${{ steps.result.outputs.reason }}
       proposed: ${{ steps.result.outputs.proposed }}
+      stage: ${{ steps.stage.outputs.stage || '1' }}
     steps:
       - name: Prepare work directories
         run: |
@@ -278,6 +290,25 @@ jobs:
             --code-map-schema staff/plugins/staff-engineering/schemas/code-map.schema.json \
             --agent test-gen-api \
             --meta-out "$WORK/out/qa-meta.json"
+
+      # S-GEN-050: the lowest of .staff/stages.yml (default branch) and the demotion ceiling. Anything
+      # unset, missing or malformed is stage 1.
+      - name: Effective stage
+        id: stage
+        run: |
+          set -euo pipefail
+          area=$(jq -r '.area // empty' "$WORK/out/qa-meta.json")
+          case "$area" in ''|*[!a-z0-9-]*) echo "stage=1" >> "$GITHUB_OUTPUT"; echo "STAGE=1" >> "$GITHUB_ENV"; exit 0 ;; esac
+          ceiling=""
+          if [ -n "$STAGE_CEILINGS" ]; then
+            ceiling=$(printf '%s' "$STAGE_CEILINGS" | jq -r --arg k "test-gen-api/$area" '.[$k] // empty | tostring' 2>/dev/null) \
+              || ceiling=invalid
+          fi
+          stage=$(python3 staff/harness/contract.py stage --stages-yml product/.staff/stages.yml \
+            --agent test-gen-api --area "$area" --ceiling "$ceiling")
+          echo "test-gen-api stage in $area: $stage"
+          echo "stage=$stage" >> "$GITHUB_OUTPUT"
+          echo "STAGE=$stage" >> "$GITHUB_ENV"
 
       - name: Build the test-gen-api prompt and CLI schema
         run: |
@@ -431,7 +462,7 @@ jobs:
           python3 staff/harness/run_record.py write \
             --out "$WORK/out/run-record.json" \
             --run-id "$RUN_ID" --attempt "$ATTEMPT" \
-            --identity diet-companion-qa --plugin staff-qa --agent test-gen-api --stage 1 \
+            --identity diet-companion-qa --plugin staff-qa --agent test-gen-api --stage "${STAGE:-1}" \
             --model "$MODEL" --staff-sha "$STAFF_SHA" --product-sha "$product_sha" \
             --trigger-type "$TRIGGER_TYPE" --trigger-ref "$TRIGGER_REF" \
             --input "$WORK/input/input.json" --result "$WORK/validation.json" \
@@ -478,6 +509,8 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    outputs:
+      base_sha: ${{ steps.base.outputs.sha }}
     services:
       postgres:
         # postgres:17-alpine, pinned by digest (S-SEC-009). Throwaway, like CI's integration service.
@@ -507,6 +540,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           path: base
           persist-credentials: false
+
+      - name: Record the base commit
+        id: base
+        run: echo "sha=$(git -C base rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Check out staff at the pinned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -576,8 +613,153 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  write:
+  publish:
     needs: [gate, read, work]
+    if: needs.read.outputs.stage == '2' && needs.work.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      pr: ${{ steps.pr.outputs.number }}
+    env:
+      ISSUE: ${{ needs.gate.outputs.issue }}
+      ROUND: ${{ needs.gate.outputs.round }}
+      BASE_SHA: ${{ needs.work.outputs.base_sha }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+    steps:
+      - name: Prepare
+        run: |
+          set -euo pipefail
+          case "$ISSUE" in ''|*[!0-9]*) echo "::error::bad issue"; exit 1 ;; esac
+          case "$BASE_SHA" in *[!0-9a-f]*|'') echo "::error::bad base commit"; exit 1 ;; esac
+          [ "${#BASE_SHA}" = 40 ] || { echo "::error::bad base commit"; exit 1; }
+          echo "WORK=$RUNNER_TEMP/qa" >> "$GITHUB_ENV"
+          echo "BRANCH=agent/test-gen-api/$ISSUE" >> "$GITHUB_ENV"
+
+      - name: Download the validated output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qa-run-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa/run
+      - name: Download the patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qa-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa/patch
+      - name: Download the sandbox result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qa-sandbox-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa/sandbox
+
+      # Only the staff harness, fetched anonymously at the pinned commit.
+      - name: Fetch the staff harness at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q staff
+          git -C staff fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$STAFF_SHA"
+          git -C staff checkout -q FETCH_HEAD
+          [ "$(git -C staff rev-parse HEAD)" = "$STAFF_SHA" ]
+
+      # Only tests that build, pass (or fail as expected, S-QA-009) and break no base-passing test are pushed.
+      - name: The sandbox must have passed
+        id: gate
+        run: |
+          set -euo pipefail
+          status=$(jq -r '.status // "missing"' "$WORK/sandbox/sandbox.json" 2>/dev/null || echo missing)
+          echo "Sandbox result: $status"
+          [ "$status" = pass ] && echo "push=true" >> "$GITHUB_OUTPUT" || echo "push=false" >> "$GITHUB_OUTPUT"
+
+      - name: Render the PR title and body (deterministic, no model)
+        if: steps.gate.outputs.push == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m pip install --no-deps --only-binary ':all:' -q -r staff/harness/requirements.txt
+          python3 staff/harness/render_qa.py pr --in "$WORK/run/validated.json" \
+            --meta "$WORK/run/qa-meta.json" --applied "$WORK/patch/applied.json" \
+            --sandbox "$WORK/sandbox/sandbox.json" --issue "$ISSUE" --out-dir "$WORK/pr" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" --stage 2 --model "$MODEL" --staff-sha "$STAFF_SHA"
+
+      - name: Mint the QA App token (contents, pull-requests and issues write, this repo only)
+        if: steps.gate.outputs.push == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.QA_APP_ID }}
+          private-key: ${{ secrets.QA_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Check out the base commit the sandbox tested
+        if: steps.gate.outputs.push == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.work.outputs.base_sha }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No force push, ever. A later round on an existing branch becomes a merge commit whose parents are
+      # the branch head and the new change, and whose tree is the new change, so the PR shows exactly the
+      # latest draft against main and the branch history is kept.
+      - name: Commit and push to agent/test-gen-api/<issue>
+        if: steps.gate.outputs.push == 'true'
+        id: push
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          cd product
+          bot_id=$(gh api "users/${QA_BOT_LOGIN/\[bot\]/%5Bbot%5D}" --jq .id)
+          git config user.name "$QA_BOT_LOGIN"
+          git config user.email "${bot_id}+${QA_BOT_LOGIN}@users.noreply.github.com"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          msg="API tests #$ISSUE: round $ROUND"
+          git apply --index --binary --whitespace=nowarn "$WORK/patch/change.patch"
+          git commit -q -m "$msg" -m "Staff-Run-Id: $RUN_ID"
+          change=$(git rev-parse HEAD)
+          if git -c http.extraheader="$auth" fetch -q origin "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null; then
+            head=$(git rev-parse "refs/remotes/origin/$BRANCH")
+            if [ "$(git rev-parse "$head^{tree}")" = "$(git rev-parse "$change^{tree}")" ]; then
+              echo "The branch already holds this change; nothing to push."
+              exit 0
+            fi
+            change=$(git commit-tree "$change^{tree}" -p "$head" -p "$change" \
+              -m "$msg" -m "Staff-Run-Id: $RUN_ID")
+          fi
+          git -c http.extraheader="$auth" push -q origin "$change:refs/heads/$BRANCH"
+          echo "Pushed $change to $BRANCH."
+
+      - name: Open or update the PR and label it
+        if: steps.gate.outputs.push == 'true'
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          title=$(head -n 1 "$WORK/pr/pr-title.txt")
+          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            url=$(gh pr create --repo "$REPO" --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+              --title "$title" --body-file "$WORK/pr/pr-body.md")
+            number="${url##*/}"
+          else
+            gh pr edit "$number" --repo "$REPO" --title "$title" --body-file "$WORK/pr/pr-body.md" > /dev/null
+          fi
+          case "$number" in ''|*[!0-9]*) echo "::error::no PR number"; exit 1 ;; esac
+          gh api -X POST "repos/$REPO/issues/$number/labels" -f "labels[]=agent" > /dev/null
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "PR #$number"
+
+  write:
+    needs: [gate, read, work, publish]
     if: always() && needs.gate.outputs.allowed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -586,6 +768,8 @@ jobs:
     env:
       OK: ${{ needs.read.outputs.ok }}
       REASON: ${{ needs.read.outputs.reason }}
+      STAGE: ${{ needs.read.outputs.stage || '1' }}
+      PR_NUMBER: ${{ needs.publish.outputs.pr }}
       REPO: ${{ github.repository }}
       ISSUE: ${{ needs.gate.outputs.issue }}
       ROUND: ${{ needs.gate.outputs.round }}
@@ -607,7 +791,7 @@ jobs:
           echo "WORK=$RUNNER_TEMP/qa" >> "$GITHUB_ENV"
           echo "STAFF_REASON_FILE=$RUNNER_TEMP/qa/write-reason" >> "$GITHUB_ENV"
 
-      # The staff-qa identity (S-QA-003, S-GEN-026). Stage 1: comments on issues only.
+      # The staff-qa identity (S-QA-003, S-GEN-026). This job only comments on issues, at every stage.
       - name: Mint the QA App token (issues:write, this repo only)
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -648,8 +832,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$WORK/comments"
+          case "$STAGE" in [1-4]) ;; *) STAGE=1 ;; esac
           footer=(--out-dir "$WORK/comments" --run-id "$RUN_ID" --run-url "$RUN_URL"
-                  --model "$MODEL" --staff-sha "$STAFF_SHA")
+                  --model "$MODEL" --staff-sha "$STAFF_SHA" --stage "$STAGE")
           rendered=false
           if [ "$OK" = true ] && [ -s "$WORK/validated.json" ]; then
             extra=()
@@ -657,6 +842,7 @@ jobs:
             [ -s "$WORK/patch/applied.json" ] && extra+=(--applied "$WORK/patch/applied.json"
                                                          --patch-artifact "qa-patch-$RUN_ID")
             [ -s "$WORK/sandbox/sandbox.json" ] && extra+=(--sandbox "$WORK/sandbox/sandbox.json")
+            case "$PR_NUMBER" in ''|*[!0-9]*) ;; *) extra+=(--pr-number "$PR_NUMBER") ;; esac
             # Item IDs (S-GEN-071): number after the highest P-n, SI-n and D-n already on this ticket
             # and on the REQ tickets defect items go to. A failed scan only restarts numbering at 1,
             # which S-GEN-071 tolerates; it never stops the post.
