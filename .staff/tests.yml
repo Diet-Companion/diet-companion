@@ -15,7 +15,37 @@ areas:
       expected_value: '\bto(Be|Equal|StrictEqual|MatchObject|Contain|HaveLength)\((.+)\)'
       matcher_strength: [toStrictEqual, toEqual, toBe, toMatchObject, toContain, toHaveLength, toBeTruthy, toBeDefined]
       locators: { allowed: [], banned: [] }
-      mutation: none                # the mutation gate (S-QA-036) is not wired at stage 1
+      mutation:
+        # Code the mutation report (S-QA-060) never breaks as a function behind a handler. Each report lists the
+        # functions it broke and how many routes reach them, which shows what else belongs here.
+        plumbing:
+          paths:                    # stores
+            - backend/src/**/postgres-*.ts
+            - backend/src/**/in-memory-*.ts
+          functions:
+            # Login checks (backend/src/auth/** is already `protected` in .staff/code.yml).
+            - requireOwner
+            - ownerOk
+            # Error replies: each sends one fixed refusal.
+            - sendError
+            - unauthorised
+            - refuseUnauthorised
+            - badRequest
+            - badBody
+            - notFound
+            - noPlan
+            - noEntry
+            - closed
+            - outOfRange
+            - entryInvalid
+            - typeInvalid
+            - refused
+            - pairRefused
+            - refuseNotSelectable
+            # Body parsing.
+            - asObject
+            - readFields
+            - readPhoto
       fuzz: none
       # Harness extension: what the stage-1 work sandbox runs. DATABASE_URL comes from the job's
       # PostgreSQL service.

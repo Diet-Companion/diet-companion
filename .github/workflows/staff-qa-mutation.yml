@@ -3,37 +3,145 @@
 #
 # HUMAN-AUTHORED. Only the human edits and merges this file (S-GEN-025, G2).
 #
-# Breaks the route handlers of the operations the PR's tests cite in small ways, and comments how many of the
-# broken versions those tests catch. It posts no status and blocks nothing.
+# Breaks the code of the operations under test in small ways, and comments how many of the broken versions the PR's
+# tests catch (S-QA-060). The ticket's `Operations under test: …` line names the operations; without a usable line,
+# the tests' own citations do. It posts no status and blocks nothing.
+#   facts   Base code only, with read-only tokens. It resolves the PR and reads the ticket's line. Only operation
+#           IDs, interface versions and a reason code leave it, never other ticket text.
 #   run     No secrets and a read-only token: it executes the PR's tests. The maps come from main and the
 #           script from the pinned staff commit, so a PR can't change how it is measured.
 #   report  Holds the token that can comment. It never checks out the PR or runs its code: it reads the run
-#           job's result.json, which the script shape-checks and escapes.
-# Runs from the base branch (pull_request_target), only for agent/test-gen-api/* branches of this repo. The scope
-# lint keeps those PRs inside tests/api, so the install, the build and the product code are main's.
+#           job's result.json, which the script shape-checks and escapes. The run summary has the same figures.
+# Runs from the base branch (pull_request_target), only for agent/test-gen-api/* branches of this repo and PRs to
+# main. The scope lint keeps those PRs inside tests/api, so the install, the build and the product code are main's.
+#
+# An operator can also dispatch it with a PR number, to measure an open or merged PR again with the current script and
+# ticket line. The PR is measured at its own head and the base commit recorded on it, never today's main.
 name: staff-qa-mutation
 
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the QA test PR to measure again
+        required: true
+        type: string
 
 permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: 4a33783de7617569f31e7c2369b657ca1fc7c598
+  STAFF_SHA: 8b28310dcdffda8cf7598c0f6e7ecd7326d67093
   STAFF_REPO: Diet-Companion/staff
   MARKER: "<!-- staff-qa-mutation-report:v1 -->"
 
 concurrency:
-  group: staff-qa-mutation-${{ github.event.pull_request.number }}
+  group: staff-qa-mutation-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
-  run:
+  facts:
     if: >-
-      startsWith(github.event.pull_request.head.ref, 'agent/test-gen-api/') &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.event.pull_request.head.ref, 'agent/test-gen-api/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: read          # the ticket's body and who last wrote it
+      pull-requests: read   # a dispatched PR's head and recorded base
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+      head: ${{ steps.pr.outputs.head }}
+      base: ${{ steps.pr.outputs.base }}
+      ticket: ${{ steps.ticket.outputs.ticket }}
+    steps:
+      # Only the staff harness, fetched anonymously at the pinned commit.
+      - name: Fetch the staff harness at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q staff
+          git -C staff fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$STAFF_SHA"
+          git -C staff checkout -q FETCH_HEAD
+          [ "$(git -C staff rev-parse HEAD)" = "$STAFF_SHA" ]
+      # S-DEVOPS-017: a dispatch checks its triggering actor before any other step.
+      - name: Gate (operator dispatch, main only)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          deny() { echo "::error::Gate denied: $1. Nothing is measured."; exit 1; }
+          [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ] || deny "dispatch only from the default branch"
+          python3 staff/harness/contract.py is-operator --operators staff/governance/operators.yml --login "$ACTOR" \
+            || deny "the dispatcher is not in staff governance/operators.yml (S-DEVOPS-017)"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install harness dependencies (S-SEC-009)
+        run: python -m pip install -q --no-deps --only-binary ':all:' -r staff/harness/requirements.txt
+      - name: Resolve the PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1. Nothing is measured."; exit 1; }
+          [[ "$PR" =~ ^[1-9][0-9]{0,9}$ ]] || fail "The PR number isn't a number"
+          pull="$RUNNER_TEMP/pull.json"
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            gh api "repos/$REPO/pulls/$PR" > "$pull"
+          else
+            jq .pull_request "$GITHUB_EVENT_PATH" > "$pull"
+          fi
+          [ "$(jq -r .head.repo.full_name "$pull")" = "$REPO" ] || fail "The PR's branch isn't in this repo"
+          [ "$(jq -r .base.ref "$pull")" = "$DEFAULT_BRANCH" ] || fail "The PR isn't to the default branch"
+          branch=$(jq -r .head.ref "$pull"); head=$(jq -r .head.sha "$pull"); base=$(jq -r .base.sha "$pull")
+          [[ "$branch" = agent/test-gen-api/* ]] || fail "The PR isn't a QA API test PR"
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]] || fail "The PR's commits can't be read"
+          issue=""
+          if [[ "$branch" =~ ^agent/test-gen-api/([1-9][0-9]{0,9})$ ]]; then issue="${BASH_REMATCH[1]}"; fi
+          { echo "pr=$PR"; echo "head=$head"; echo "base=$base"; echo "issue=$issue"; } >> "$GITHUB_OUTPUT"
+      # The body and its last writer come from one query, so they belong together. The script drops a body that an
+      # account outside governance/operators.yml wrote last. Nothing here prints ticket text.
+      - name: Read the ticket's operations line
+        id: ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ github.event.repository.name }}
+          ISSUE: ${{ steps.pr.outputs.issue }}
+        run: |
+          set -euo pipefail
+          answer="$RUNNER_TEMP/issue.json"; body="$RUNNER_TEMP/body.md"; facts="$RUNNER_TEMP/ticket.json"
+          args=()
+          if [ -n "$ISSUE" ]; then
+            query='query($owner: String!, $name: String!, $issue: Int!) { repository(owner: $owner, name: $name) { issue(number: $issue) {
+              body lastEditedAt
+              author { ... on User { databaseId } ... on Bot { databaseId } }
+              editor { ... on User { databaseId } ... on Bot { databaseId } } } } }'
+            if gh api graphql -f query="$query" -f owner="$OWNER" -f name="$NAME" -F issue="$ISSUE" > "$answer" 2> /dev/null; then
+              jq -j '.data.repository.issue.body // ""' "$answer" > "$body"
+              editor=$(jq -r '.data.repository.issue | (if .lastEditedAt == null then .author else .editor end) | .databaseId? // empty' "$answer")
+              args=(--body "$body" --editor-id "$editor")
+            elif ! jq -e '(.errors | length) > 0 and all(.errors[]; .type == "NOT_FOUND")' "$answer" > /dev/null; then
+              echo "::error::The ticket can't be read. Nothing is measured."; exit 1
+            fi
+          fi
+          python staff/harness/qa_mutation_report.py ticket --operators staff/governance/operators.yml --out "$facts" ${args[@]+"${args[@]}"}
+          echo "ticket=$(jq -c . "$facts")" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: facts
     runs-on: ubuntu-24.04
     timeout-minutes: 50   # install and build, plus two mutation runs capped at 20 minutes each
     permissions:
@@ -56,7 +164,7 @@ jobs:
       - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.facts.outputs.head }}
           path: head
           fetch-depth: 0   # back to the merge base
           persist-credentials: false
@@ -70,8 +178,8 @@ jobs:
       # The scope lint is a separate check, so this job makes sure itself that only API tests differ from main.
       - name: Only API test files may differ
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.facts.outputs.base }}
+          HEAD_SHA: ${{ needs.facts.outputs.head }}
         run: |
           set -euo pipefail
           old=$(git -C head merge-base "$BASE_SHA" "$HEAD_SHA")
@@ -92,15 +200,18 @@ jobs:
           npm ci --prefix staff/harness/mutation --ignore-scripts --no-audit --no-fund
       - name: Measure
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.facts.outputs.base }}
+          HEAD_SHA: ${{ needs.facts.outputs.head }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TICKET: ${{ needs.facts.outputs.ticket }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/mutation"; mkdir -p "$work/out"
           for f in code tests; do git -C head show "refs/remotes/origin/$DEFAULT_BRANCH:.staff/$f.yml" > "$work/$f.yml"; done
+          printf '%s' "$TICKET" > "$work/ticket.json"
           python staff/harness/qa_mutation_report.py run --repo head --base "$BASE_SHA" --head "$HEAD_SHA" \
-            --code-map "$work/code.yml" --test-map "$work/tests.yml" --work "$work/run" --out "$work/out/result.json"
+            --code-map "$work/code.yml" --test-map "$work/tests.yml" --work "$work/run" \
+            --ticket "$work/ticket.json" --out "$work/out/result.json"
       - name: Upload the result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -110,7 +221,7 @@ jobs:
           if-no-files-found: error
 
   report:
-    needs: run
+    needs: [facts, run]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -136,15 +247,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ needs.facts.outputs.pr }}
+          HEAD_SHA: ${{ needs.facts.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           python -m pip install -q --no-deps --only-binary ':all:' -r staff/harness/requirements.txt
           body="$RUNNER_TEMP/comment.md"
           python staff/harness/qa_mutation_report.py render --in "$RUNNER_TEMP/mutation/result.json" --out "$body" \
-            --head "$HEAD_SHA" --run-url "$RUN_URL"
+            --pr "$PR" --head "$HEAD_SHA" --staff "$STAFF_SHA" --run-url "$RUN_URL"
           cat "$body" >> "$GITHUB_STEP_SUMMARY"
           existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$MARKER\")))][0].id // empty" | head -n 1)
