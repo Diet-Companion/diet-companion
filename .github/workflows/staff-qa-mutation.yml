@@ -33,7 +33,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: "0000000000000000000000000000000000000000"   # TODO before opening the PR: the merge commit of staff harness/qa-mutation-scope
+  STAFF_SHA: 8b28310dcdffda8cf7598c0f6e7ecd7326d67093
   STAFF_REPO: Diet-Companion/staff
   MARKER: "<!-- staff-qa-mutation-report:v1 -->"
 
