@@ -1,0 +1,155 @@
+# Mutation report on the API test generator's PRs (S-QA-036; docs/decisions.md 2026-12-15: report first, then
+# block). No model.
+#
+# HUMAN-AUTHORED. Only the human edits and merges this file (S-GEN-025, G2).
+#
+# Breaks the route handlers of the operations the PR's tests cite in small ways, and comments how many of the
+# broken versions those tests catch. It posts no status and blocks nothing.
+#   run     No secrets and a read-only token: it executes the PR's tests. The maps come from main and the
+#           script from the pinned staff commit, so a PR can't change how it is measured.
+#   report  Holds the token that can comment. It never checks out the PR or runs its code: it reads the run
+#           job's result.json, which the script shape-checks and escapes.
+# Runs from the base branch (pull_request_target), only for agent/test-gen-api/* branches of this repo. The scope
+# lint keeps those PRs inside tests/api, so the install, the build and the product code are main's.
+name: staff-qa-mutation
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+env:
+  # Pinned staff commit (S-GEN-016).
+  STAFF_SHA: 4a33783de7617569f31e7c2369b657ca1fc7c598
+  STAFF_REPO: Diet-Companion/staff
+  MARKER: "<!-- staff-qa-mutation-report:v1 -->"
+
+concurrency:
+  group: staff-qa-mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'agent/test-gen-api/') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50   # install and build, plus two mutation runs capped at 20 minutes each
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # postgres:17-alpine, pinned by digest (S-SEC-009). Throwaway, like CI's integration service.
+        image: postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: sandbox
+          POSTGRES_PASSWORD: sandbox-only-throwaway   # a disposable service container, not a secret
+          POSTGRES_DB: diet_companion_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sandbox -d diet_companion_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgres://sandbox:sandbox-only-throwaway@localhost:5432/diet_companion_test
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0   # back to the merge base
+          persist-credentials: false
+      - name: Check out staff at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.STAFF_REPO }}
+          ref: ${{ env.STAFF_SHA }}
+          path: staff
+          persist-credentials: false
+      # The scope lint is a separate check, so this job makes sure itself that only API tests differ from main.
+      - name: Only API test files may differ
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          old=$(git -C head merge-base "$BASE_SHA" "$HEAD_SHA")
+          files=$(git -C head -c core.quotePath=false diff --no-renames --name-only "$old" "$HEAD_SHA")
+          outside=$(printf '%s\n' "$files" | grep -v '^tests/api/' || true)
+          [ -z "$outside" ] || { echo "::error::The PR changes files outside tests/api; nothing was run."; exit 1; }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install harness dependencies and the mutation tool (exact versions, S-SEC-009)
+        run: |
+          set -euo pipefail
+          python -m pip install -q --no-deps --only-binary ':all:' -r staff/harness/requirements.txt
+          npm ci --prefix staff/harness/mutation --ignore-scripts --no-audit --no-fund
+      - name: Measure
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/mutation"; mkdir -p "$work/out"
+          for f in code tests; do git -C head show "refs/remotes/origin/$DEFAULT_BRANCH:.staff/$f.yml" > "$work/$f.yml"; done
+          python staff/harness/qa_mutation_report.py run --repo head --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --code-map "$work/code.yml" --test-map "$work/tests.yml" --work "$work/run" --out "$work/out/result.json"
+      - name: Upload the result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-mutation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutation/out/result.json
+          retention-days: 90
+          if-no-files-found: error
+
+  report:
+    needs: run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write   # the one comment
+    steps:
+      # Only the staff harness, fetched anonymously at the pinned commit.
+      - name: Fetch the staff harness at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q staff
+          git -C staff fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$STAFF_SHA"
+          git -C staff checkout -q FETCH_HEAD
+          [ "$(git -C staff rev-parse HEAD)" = "$STAFF_SHA" ]
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download the result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qa-mutation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutation
+      - name: Comment on the PR (updated in place)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python -m pip install -q --no-deps --only-binary ':all:' -r staff/harness/requirements.txt
+          body="$RUNNER_TEMP/comment.md"
+          python staff/harness/qa_mutation_report.py render --in "$RUNNER_TEMP/mutation/result.json" --out "$body" \
+            --head "$HEAD_SHA" --run-url "$RUN_URL"
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$MARKER\")))][0].id // empty" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F "body=@$body" --silent
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" --silent
+          fi
