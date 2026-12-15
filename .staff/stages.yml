@@ -8,3 +8,7 @@ stages:
     # Promoted 2026-11-25 (docs/decisions.md): two consecutive passing promotion-eval runs on set
     # 91f0348191 and 16 of 20 verdicts confirmed. It has no stage 3 (S-DEV-037).
     system: 2
+  test-gen-api:
+    # Promoted 2026-12-15 (docs/decisions.md): two consecutive passing promotion-eval runs on set
+    # promotion-qa-4df9aa8f45 and 20 of 20 verdicts confirmed.
+    system: 2
