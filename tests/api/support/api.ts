@@ -23,11 +23,19 @@ import {
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { buildApp } from "../../../backend/src/app.js";
+import { PostgresConversationStore } from "../../../backend/src/assistant/postgres-conversation-store.js";
+import { PostgresMessageStore } from "../../../backend/src/assistant/postgres-message-store.js";
 import { hashPassword } from "../../../backend/src/auth/password.js";
 import { PostgresSessionStore, PostgresThrottleStore } from "../../../backend/src/auth/postgres-auth-store.js";
 import { runMigrations } from "../../../backend/src/migrate.js";
+import { PostgresBalanceStore } from "../../../backend/src/postgres-balance-store.js";
 import { PostgresDishStore } from "../../../backend/src/postgres-dish-store.js";
+import { PostgresPlanStore } from "../../../backend/src/postgres-plan-store.js";
+import { PostgresPlanningNotesStore } from "../../../backend/src/postgres-planning-notes-store.js";
+import { readShopOrder } from "../../../backend/src/postgres-shop-order.js";
+import { PostgresShoppingPlanStore } from "../../../backend/src/postgres-shopping-plan-store.js";
 import { PostgresProductStore } from "../../../backend/src/postgres-store.js";
+import { PostgresTargetStore } from "../../../backend/src/postgres-target-store.js";
 import { BackendSpendMeter, type PriceTable } from "../../../backend/src/spend/meter.js";
 import { InMemorySpendStore } from "../../../backend/src/spend/spend-store.js";
 
@@ -236,9 +244,20 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     conversation = createFakeConversation(turns, meter === undefined ? {} : { meter });
   }
 
+  // The same PostgreSQL stores as backend/src/server.ts. A store left out here would silently be the in-memory default.
+  const productStore = new PostgresProductStore(pool, randomUUID);
+  const planStore = new PostgresPlanStore(pool, randomUUID);
   const app = buildApp({
-    store: new PostgresProductStore(pool, randomUUID),
+    store: productStore,
     dishStore: new PostgresDishStore(pool, randomUUID),
+    targetStore: new PostgresTargetStore(pool),
+    planStore,
+    balanceStore: new PostgresBalanceStore(pool),
+    planningNotesStore: new PostgresPlanningNotesStore(pool),
+    shoppingPlanStore: new PostgresShoppingPlanStore(pool, randomUUID),
+    conversationStore: new PostgresConversationStore(pool, randomUUID),
+    messageStore: new PostgresMessageStore(pool, planStore, productStore),
+    shopOrder: () => readShopOrder(pool),
     auth: {
       sessions: new PostgresSessionStore(pool),
       throttle: new PostgresThrottleStore(pool),
