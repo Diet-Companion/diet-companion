@@ -40,6 +40,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** True when a tool that takes no input got none: nothing, or an empty object. */
+function hasNoInput(input: unknown): boolean {
+  return input === undefined || input === null || (isRecord(input) && Object.keys(input).length === 0);
+}
+
 /** The entries of a log_entries input when it fits the tool's schema, else undefined. */
 function readEntries(input: unknown): Array<{ meal: Meal; body: Record<string, unknown> }> | undefined {
   if (!isRecord(input) || Object.keys(input).some((key) => key !== "entries" && key !== "day_offset")) return undefined;
@@ -78,6 +83,9 @@ const futureNotice = (day: string): string =>
 /** The server's plain line for a change refused on a closed day (REQ-027/AC-019, R-013). */
 const changeClosedNotice = (day: string): string =>
   `The day ${day} is closed, so nothing in it was changed. You can view it on the log screen for ${day}.`;
+/** The server's plain line for an undo refused on a closed day (REQ-027/AC-018, R-013). */
+const undoClosedNotice = (day: string): string =>
+  `The day ${day} is closed, so nothing in it was undone. You can view it on the log screen for ${day}.`;
 
 function note(ctx: ToolContext, text: string): void {
   if (!ctx.tx.notices.includes(text)) ctx.tx.notices.push(text);
@@ -103,8 +111,14 @@ function dayFailure(ctx: ToolContext, error: unknown, day: string): ToolResult |
   return undefined;
 }
 
-/** One change per message: a message that changed an entry logs nothing more, and one that logged changes nothing. */
-const changeDone = (ctx: ToolContext): boolean => ctx.tx.changedId !== undefined;
+/** True once this message called the undo tool, whether it undid something or was refused (REQ-027). */
+const undoTried = (ctx: ToolContext): boolean => ctx.tx.undone !== undefined || ctx.tx.undoRefusal !== undefined;
+
+/**
+ * One kind of write per message: a message that changed an entry or undid a reply logs and adds nothing more, and one that
+ * logged changes or undoes nothing.
+ */
+const changeDone = (ctx: ToolContext): boolean => ctx.tx.changedId !== undefined || undoTried(ctx);
 
 /** find_products (read only): the names go to the model inside a delimited data block (ADR-044/C-006). */
 async function findProducts(ctx: ToolContext, input: unknown): Promise<ToolResult> {
@@ -196,6 +210,48 @@ async function changeEntry(ctx: ToolContext, input: unknown): Promise<ToolResult
 }
 
 /**
+ * undo_last (REQ-027, ADR-034/C-015): no input. The server takes the newest reply of today's conversation that saved or
+ * changed something and is not undone yet, and reverses it through undoLast in the message's one transaction. The model
+ * never names a reply or an entry. One undo per message, and none in a message that also saved, changed or added.
+ */
+async function undoLast(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  const wrote = ctx.tx.savedIds.length > 0 || ctx.tx.savedProductIds.length > 0 || ctx.tx.changeRefusal !== undefined;
+  if (changeDone(ctx) || wrote) return refusal({ error: "change.one_per_message" });
+  let answer: Awaited<ReturnType<MessageTransaction["undoLast"]>>;
+  try {
+    answer = await ctx.tx.undoLast();
+  } catch (error) {
+    if (error instanceof OneDayPerMessageError) return refusal({ error: "day.one_per_message" });
+    throw new SaveFailedError("a save failed");
+  }
+  if ("refusal" in answer) {
+    if (answer.refusal === "day_closed") {
+      note(ctx, undoClosedNotice(answer.day));
+      ctx.tx.undoRefusal = "day_closed";
+      return refusal({ error: "day.closed", date: answer.day });
+    }
+    ctx.tx.undoRefusal = "nothing_to_undo";
+    return refusal({ error: "undo.nothing_to_undo" });
+  }
+  const done = answer.done;
+  return result({
+    outcome: done.outcome,
+    removed_entry_ids: done.removed,
+    already_gone_entry_ids: done.alreadyGone,
+    changed_entry_id: done.changedId ?? null,
+    products_removed: done.productIds.length,
+  });
+}
+
+/** redo_last (REQ-027/AC-027): always refuses, so the outcome redo_unsupported comes from the server. Changes nothing. */
+function redoLast(ctx: ToolContext, input: unknown): ToolResult {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  ctx.tx.redoRefused = true;
+  return refusal({ error: "redo.unsupported" });
+}
+
+/**
  * log_dish: a saved dish by name becomes one product entry per dish line, as the log screen's dish prefill does (R-007,
  * REQ-026/AC-016). A name that matches no dish or more than one saves nothing. Dish names go back inside a data block.
  */
@@ -257,6 +313,7 @@ function savedBlock(saved: Product): ToolResult {
  * add_product_from_lookup (ADR-047 option c, ADR-046/C-015 to C-017): the tool takes a name and a shop and no numbers.
  * It looks the product up through CMP-003 and saves nothing unless the name, the shop and calories, protein and fat are
  * known, plausible (R-031) and not a repeat (R-003). It saves in the message's transaction with no confirmation.
+ * A message that undid a reply adds nothing (REQ-027).
  */
 async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!isRecord(input) || Object.keys(input).some((key) => !PRODUCT_KEYS.includes(key))) {
@@ -265,6 +322,7 @@ async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<T
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (name === "" || name.length > MAX_LOOKUP_NAME) return refusal({ error: "tool.input_invalid" });
   if (input.shop !== undefined && typeof input.shop !== "string") return refusal({ error: "tool.input_invalid" });
+  if (undoTried(ctx)) return refusal({ error: "change.one_per_message" });
   const shop = typeof input.shop === "string" ? input.shop.trim() : "";
   if (shop === "") return refusal({ error: "product.shop_missing" });
   if (await ctx.deps.products.findSelectable(name, shop)) return refusal({ error: "product.duplicate_name_shop" });
@@ -309,6 +367,8 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "log_entries") return logEntries(ctx, input);
   if (name === "log_dish") return logDish(ctx, input);
   if (name === "change_entry") return changeEntry(ctx, input);
+  if (name === "undo_last") return undoLast(ctx, input);
+  if (name === "redo_last") return redoLast(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }
