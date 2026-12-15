@@ -1,6 +1,6 @@
 import type { PlanRouteDeps } from "../plan.js";
 import type { Meal, StoredEntry } from "../plan-store.js";
-import { buildSheetParts, entryValues, roundTotal, type NutrientResult } from "../totals.js";
+import { buildSheetParts, entryValues, roundTotal, type DayResult, type NutrientResult } from "../totals.js";
 
 const MEAL_NAMES: Record<Meal, string> = {
   breakfast: "Breakfast",
@@ -41,9 +41,9 @@ function totalLine(n: NutrientResult): string {
 }
 
 /**
- * The server's part of the reply (REQ-026/AC-002): one line per entry this message saved, then the day's totals for
- * calories, protein and fat against the ranges. Read after the commit and worked out from the saved entries, never typed
- * by the model.
+ * The server's part of the reply (REQ-026/AC-002): one line per entry this message saved or changed, then the day's totals
+ * for calories, protein and fat against the ranges. Read after the commit and worked out from the stored entries, never
+ * typed by the model.
  */
 export async function savedEntriesBlock(deps: PlanRouteDeps, day: string, savedIds: readonly string[]): Promise<string> {
   const log = await deps.plans.read(day, "log");
@@ -54,4 +54,10 @@ export async function savedEntriesBlock(deps: PlanRouteDeps, day: string, savedI
   }
   const parts = await buildSheetParts(deps, day, log.entries, log.closed);
   return [...lines, "", `Totals for ${day}:`, ...parts.result.nutrients.map(totalLine)].join("\n");
+}
+
+/** The day's totals as the reply's totals field holds them (IF-001@2.3.0 AssistantReply), from the one totals function. */
+export async function dayTotals(deps: PlanRouteDeps, day: string): Promise<DayResult> {
+  const log = await deps.plans.read(day, "log");
+  return (await buildSheetParts(deps, day, log.entries, log.closed)).result;
 }

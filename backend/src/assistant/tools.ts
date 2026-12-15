@@ -1,6 +1,6 @@
 import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
 import { DayClosedError, isMeal, type Meal } from "../plan-store.js";
-import { DishPickRefused, EntryRefused, type PlanRouteDeps } from "../plan.js";
+import { DishPickRefused, EntryMissing, EntryRefused, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
 import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
@@ -25,6 +25,7 @@ export interface ToolContext {
 const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
 const DISH_KEYS: readonly string[] = ["meal", "dish_name", "day_offset"];
 const PRODUCT_KEYS: readonly string[] = ["name", "shop"];
+const CHANGE_INPUT_KEYS: readonly string[] = ["product_name", "grams", "pieces"];
 /** The days a log call may name, counted from today. A day after today is refused, but the call is read. */
 const MAX_OFFSET = 3650;
 /** The values every add needs, and the R-031 limits per 100 g of the assistant's adds (an exact limit is allowed). */
@@ -74,6 +75,9 @@ const closedNotice = (day: string): string =>
   `The day ${day} is closed, so nothing was saved to it. You can view it on the log screen for ${day}.`;
 const futureNotice = (day: string): string =>
   `The assistant logs only to today or earlier days, so nothing was saved for ${day}.`;
+/** The server's plain line for a change refused on a closed day (REQ-027/AC-019, R-013). */
+const changeClosedNotice = (day: string): string =>
+  `The day ${day} is closed, so nothing in it was changed. You can view it on the log screen for ${day}.`;
 
 function note(ctx: ToolContext, text: string): void {
   if (!ctx.tx.notices.includes(text)) ctx.tx.notices.push(text);
@@ -98,6 +102,9 @@ function dayFailure(ctx: ToolContext, error: unknown, day: string): ToolResult |
   if (error instanceof OneDayPerMessageError) return refusal({ error: "day.one_per_message" });
   return undefined;
 }
+
+/** One change per message: a message that changed an entry logs nothing more, and one that logged changes nothing. */
+const changeDone = (ctx: ToolContext): boolean => ctx.tx.changedId !== undefined;
 
 /** find_products (read only): the names go to the model inside a delimited data block (ADR-044/C-006). */
 async function findProducts(ctx: ToolContext, input: unknown): Promise<ToolResult> {
@@ -130,6 +137,7 @@ async function logEntries(ctx: ToolContext, input: unknown): Promise<ToolResult>
   const entries = readEntries(input);
   const offset = entries && isRecord(input) ? readOffset(input) : undefined;
   if (!entries || offset === undefined) return refusal({ error: "tool.input_invalid" });
+  if (changeDone(ctx)) return refusal({ error: "change.one_per_message" });
   const target = targetDay(ctx, offset);
   if ("refusal" in target) return target.refusal;
   const results: unknown[] = [];
@@ -150,6 +158,44 @@ async function logEntries(ctx: ToolContext, input: unknown): Promise<ToolResult>
 }
 
 /**
+ * change_entry (REQ-027): the new amount of the entry whose product name the Owner gave. The server finds the entry in
+ * today's log (the one saved last when several match, REQ-027/AC-029) and changes it through changeEntryWork in the
+ * message's one transaction (ADR-044/C-002, ADR-034/C-013). The model never names an entry ID. A closed day answers
+ * day.closed also when nothing matches (REQ-027/AC-019, R-013). One change per message, and none after a save.
+ */
+async function changeEntry(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).some((key) => !CHANGE_INPUT_KEYS.includes(key))) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const name = typeof input.product_name === "string" ? input.product_name.trim() : "";
+  if (name === "") return refusal({ error: "tool.input_invalid" });
+  const body: Record<string, unknown> = {};
+  for (const key of ["grams", "pieces"]) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number") return refusal({ error: "tool.input_invalid" });
+    body[key] = value;
+  }
+  if (changeDone(ctx) || ctx.tx.savedIds.length > 0) return refusal({ error: "change.one_per_message" });
+  try {
+    const changed = await ctx.tx.changeEntry(ctx.deps, name, body);
+    if (changed) return result({ changed_entry_id: changed.id });
+  } catch (error) {
+    if (error instanceof DayClosedError) {
+      note(ctx, changeClosedNotice(ctx.tx.day));
+      ctx.tx.changeRefusal = "day_closed";
+      return refusal({ error: "day.closed", date: ctx.tx.day });
+    }
+    if (error instanceof OneDayPerMessageError) return refusal({ error: "day.one_per_message" });
+    if (error instanceof EntryRefused) return refusal({ error: "entry.invalid", reasons: error.reasons });
+    // An entry deleted since it was read is simply not there (REQ-027/AC-022).
+    if (!(error instanceof EntryMissing)) throw new SaveFailedError("a save failed");
+  }
+  ctx.tx.changeRefusal = "no_match";
+  return refusal({ error: "entry.no_match" });
+}
+
+/**
  * log_dish: a saved dish by name becomes one product entry per dish line, as the log screen's dish prefill does (R-007,
  * REQ-026/AC-016). A name that matches no dish or more than one saves nothing. Dish names go back inside a data block.
  */
@@ -161,6 +207,7 @@ async function logDish(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const needle = typeof input.dish_name === "string" ? input.dish_name.trim().toLowerCase() : "";
   const offset = readOffset(input);
   if (!isMeal(meal) || needle === "" || offset === undefined) return refusal({ error: "tool.input_invalid" });
+  if (changeDone(ctx)) return refusal({ error: "change.one_per_message" });
   const target = targetDay(ctx, offset);
   if ("refusal" in target) return target.refusal;
   const named = (await ctx.deps.dishes.listByState("selectable")).filter((record) =>
@@ -261,6 +308,7 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "find_products") return findProducts(ctx, input);
   if (name === "log_entries") return logEntries(ctx, input);
   if (name === "log_dish") return logDish(ctx, input);
+  if (name === "change_entry") return changeEntry(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }

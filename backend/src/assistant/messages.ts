@@ -5,11 +5,12 @@ import type { BackendSpendMeter } from "../spend/meter.js";
 import { nextMonth } from "../spend/month.js";
 import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
+import type { DayResult } from "../totals.js";
 import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction } from "./message-transaction.js";
-import { savedEntriesBlock } from "./reply-block.js";
+import { dayTotals, savedEntriesBlock } from "./reply-block.js";
 import { runTool } from "./tools.js";
 
 /** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
@@ -77,28 +78,35 @@ async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopR
 }
 
 /**
- * The reply of a message: the server's lines and day totals first when entries were saved (REQ-026/AC-002), then the
- * server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then the model's own words, such as
- * a question about an item that was not saved. The entries are committed by now, so a failure to build the block sends
- * the other parts alone. `day` is the day the entries went to.
+ * The reply of a message: the server's lines and day totals first when entries were saved or changed (REQ-026/AC-002,
+ * REQ-027/AC-028), then the server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then the
+ * model's own words, such as a question about an item that was not saved. The entries are committed by now, so a failure
+ * to build the block sends the other parts alone. `day` is the day the entries went to.
  */
 async function replyText(
   deps: PlanRouteDeps,
   day: string,
-  savedIds: readonly string[],
+  shownIds: readonly string[],
   notices: readonly string[],
   modelText: string,
 ): Promise<string> {
   const parts: string[] = [];
-  if (savedIds.length > 0) {
+  if (shownIds.length > 0) {
     try {
-      parts.push(await savedEntriesBlock(deps, day, savedIds));
+      parts.push(await savedEntriesBlock(deps, day, shownIds));
     } catch {
       // The model's words alone.
     }
   }
   parts.push(...notices, modelText);
   return parts.join("\n\n");
+}
+
+/** The outcome code of a completed reply (IF-001@2.3.0 AssistantOutcome): changed, saved, a refusal of the change, or answered. */
+function replyOutcome(tx: MessageTransaction): string {
+  if (tx.changedId !== undefined) return "changed";
+  if (tx.savedIds.length > 0 || tx.savedProductIds.length > 0) return "saved";
+  return tx.changeRefusal ?? "answered";
 }
 
 /**
@@ -216,10 +224,20 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
 
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
     // The entries went to one day, today unless the message named an earlier one (REQ-026/AC-014).
-    const outcome = tx.savedIds.length > 0 || tx.savedProductIds.length > 0 ? "saved" : "answered";
+    const outcome = replyOutcome(tx);
     const loggedDay = tx.entryDay ?? today;
-    const screenRef = tx.savedIds.length > 0 ? `log:${loggedDay}` : null;
-    const answer = await replyText(deps, loggedDay, tx.savedIds, tx.notices, result.text);
+    const changedId = tx.changedId;
+    const pointsToLog = changedId !== undefined || tx.savedIds.length > 0 || tx.changeRefusal === "day_closed";
+    const screenRef = pointsToLog ? `log:${loggedDay}` : null;
+    const answer = await replyText(deps, loggedDay, changedId !== undefined ? [changedId] : tx.savedIds, tx.notices, result.text);
+    let totals: DayResult | null = null;
+    if (changedId !== undefined) {
+      try {
+        totals = await dayTotals(deps, loggedDay);
+      } catch {
+        totals = null;
+      }
+    }
     const stored = await deps.conversations.append(
       today,
       { text, at: receivedAt },
@@ -243,11 +261,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       reply_number: stored.replyNumber,
       spend_warning: spendWarning,
       screen_ref: screenRef,
-      changed_entry_id: null,
+      changed_entry_id: changedId ?? null,
       removed_entry_ids: [],
       already_gone_entry_ids: [],
       saved_entry_ids: tx.savedIds,
-      totals: null,
+      totals,
     });
   });
 }

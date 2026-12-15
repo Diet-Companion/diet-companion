@@ -1,5 +1,5 @@
-import { addEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
-import type { Meal, PlanTx, StoredEntry } from "../plan-store.js";
+import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
+import { sortEntries, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
 import type { MessageHandle, MessageStore } from "./message-store.js";
 
@@ -22,6 +22,10 @@ export class MessageTransaction {
   readonly notices: string[] = [];
   /** The day this message's entries go to, once an entry operation has asked for one. */
   entryDay: string | undefined;
+  /** The id of the entry this message changed (REQ-027). A message changes at most one entry. */
+  changedId: string | undefined;
+  /** Why the change tool changed nothing: no entry matched, or today is closed (REQ-027/AC-015, AC-019). */
+  changeRefusal: "no_match" | "day_closed" | undefined;
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;
@@ -76,6 +80,31 @@ export class MessageTransaction {
     const saved = await addEntryWork(deps, body, meal, tx);
     await handle.markEntry(saved.id);
     this.savedIds.push(saved.id);
+    return saved;
+  }
+
+  /**
+   * Changes the amount of today's log entry whose product name contains `name`, ignoring letter case, whether the
+   * assistant or a screen saved it (REQ-027/AC-029). With several matches the one saved last is changed: the latest
+   * creation time, and on a tie the one later in day order (later meal, then higher position). The change goes through
+   * changeEntryWork, the function behind changeLogEntry (ADR-044/C-002). Returns undefined when no entry matches.
+   * Throws DayClosedError (also when nothing would match), OneDayPerMessageError, EntryMissing, EntryRefused or a store error.
+   */
+  async changeEntry(deps: PlanRouteDeps, name: string, body: Record<string, unknown>): Promise<StoredEntry | undefined> {
+    const { tx } = await this.entryTx(this.day);
+    const needle = name.trim().toLowerCase();
+    const listed = await tx.listCreated();
+    const times = new Map(listed.map((item) => [item.entry.id, item.created_at.getTime()] as const));
+    let winner: StoredEntry | undefined;
+    for (const entry of sortEntries(listed.map((item) => item.entry))) {
+      if (entry.product_id === null) continue;
+      const found = await deps.products.get(entry.product_id);
+      if (!found?.product.name.toLowerCase().includes(needle)) continue;
+      if (!winner || (times.get(entry.id) ?? 0) >= (times.get(winner.id) ?? 0)) winner = entry;
+    }
+    if (!winner) return undefined;
+    const saved = await changeEntryWork(deps, body, winner.id, tx);
+    this.changedId = saved.id;
     return saved;
   }
 
