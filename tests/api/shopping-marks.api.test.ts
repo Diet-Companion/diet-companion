@@ -1,6 +1,6 @@
 // API tests for REQ-020: the weekly shopping plan, its marks and its week (S-QA-004). Each test starts its own plan
 // (with no meal log a new plan is empty) and creates its own products through the API.
-// Not covered: what a product edit, delete or restore does to the plan (the plan store is in memory in this setup).
+// Not covered here: what a product edit, delete or restore does to the plan.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { newProduct, startApi, type Api } from "./support/api.js";
