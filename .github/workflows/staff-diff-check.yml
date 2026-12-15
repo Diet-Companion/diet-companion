@@ -11,11 +11,17 @@
 #            a push that changes the flagged element gives it a new ID, which voids the old sign-off.
 #   blocked  deleting a `protected` or `verification_config` file, a hand edit under `generated`, and a
 #            refactor or upkeep PR that changes an assertion. No sign-off clears these.
+# Test-generator PRs (head branch agent/test-gen-*/*, or opened by the QA App) get the QA check instead
+# (S-QA-040, harness/qa_diff_check.py), under the same status:
+#   flagged  a removed, skipped or weakened test or assertion, a changed expected value, a changed support file;
+#   blocked  a path outside the API test scope, an uncited test or a citation that isn't live, an expected
+#            failure with no defect ticket, a base other than main.
 # Any other PR gets a passing status at once.
 #
 # Runs from the BASE branch (pull_request_target, issue_comment), so a PR can't change the check that
-# gates it. The code map comes from the base commit. The PR head is fetched only as git data for the diff
-# and never executed. Writes: the status, one summary comment (updated in place), the dev:dependency label.
+# gates it. The code map comes from the base commit; the QA check reads its maps and the cited sources from
+# main. The PR head is fetched only as git data for the diff and never executed. Writes: the status, one
+# summary comment (updated in place), the dev:dependency label.
 name: staff-diff-check
 
 on:
@@ -28,11 +34,11 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: e6d907c18210ac87a06d91b65bb3acbfc6de07dc
+  STAFF_SHA: 86b2e2bfa5609845d6f740ed3526424d21ba1c1b
   STAFF_REPO: Diet-Companion/staff
   DEVELOPER_BOT_LOGIN: diet-companion-engineering[bot]
+  QA_BOT_LOGIN: diet-companion-qa[bot]
   STATUS_CONTEXT: staff/diff-check
-  MARKER: "<!-- staff-dev-diff-check:v1 -->"
   PR: ${{ github.event.pull_request.number || github.event.issue.number }}
 
 # The latest event per PR wins; an older run's status would be stale anyway.
@@ -79,22 +85,27 @@ jobs:
              ! python3 staff/harness/contract.py is-operator --operators staff/governance/operators.yml --login "$COMMENTER"; then
             echo "Comment by a non-operator; skipping."; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          read -r head_sha base_sha head_repo state head_ref author < <(gh api "repos/$REPO/pulls/$PR" \
-            --jq '[.head.sha, .base.sha, .head.repo.full_name, .state, .head.ref, .user.login] | @tsv')
+          read -r head_sha base_sha head_repo state head_ref base_ref author < <(gh api "repos/$REPO/pulls/$PR" \
+            --jq '[.head.sha, .base.sha, .head.repo.full_name, .state, .head.ref, .base.ref, .user.login] | @tsv')
           echo "$head_sha$base_sha" | grep -Eq '^[0-9a-f]{80}$' || { echo "::error::unexpected SHAs"; exit 1; }
           [ "$state" = open ] || { echo "PR is not open; skipping."; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          agent=false
+          # The branch or the author is enough, and the QA check wins when both apply: it allows test paths only.
+          agent=false; check=dev
           case "$head_ref" in agent/developer/*|agent/dev-upkeep/*) agent=true ;; esac
           [ "$author" = "$DEVELOPER_BOT_LOGIN" ] && agent=true
+          case "$head_ref" in agent/test-gen-*) agent=true; check=qa ;; esac
+          [ "$author" = "$QA_BOT_LOGIN" ] && { agent=true; check=qa; }
           {
             echo "run=true"
             echo "agent=$agent"
+            echo "check=$check"
+            echo "base_ref=$base_ref"
             echo "head_sha=$head_sha"
             echo "base_sha=$base_sha"
             echo "fork=$([ "$head_repo" = "$REPO" ] && echo false || echo true)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Not a DEV agent PR
+      - name: Not a Developer or test-generator PR
         if: steps.pr.outputs.run == 'true' && steps.pr.outputs.agent == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,7 +113,7 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context="$STATUS_CONTEXT" \
-            -f description="Not a DEV agent PR: the code diff check applies to agent PRs only" --silent
+            -f description="Not a Developer or test-generator PR: the diff check applies to those only" --silent
 
       - name: Fork PRs are not checked
         if: steps.pr.outputs.run == 'true' && steps.pr.outputs.agent == 'true' && steps.pr.outputs.fork == 'true'
@@ -137,6 +148,9 @@ jobs:
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          CHECK: ${{ steps.pr.outputs.check }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # Actions runs steps with bash -e. Turn it off, so the check's exit code 1 (blocked or unsigned)
@@ -146,22 +160,37 @@ jobs:
           python -m pip install -q --no-deps --only-binary ':all:' -r staff/harness/requirements.txt || exit 1
           work="$RUNNER_TEMP/diff"; mkdir -p "$work"
           export STAFF_REASON_FILE="$work/reason"
-          # The code map from the base commit: a PR can't loosen the rules it is checked against.
-          git -C head show "$BASE_SHA:.staff/code.yml" > "$work/code.yml" || exit 1
           gh api --paginate --slurp "repos/$REPO/issues/$PR/comments" > "$work/comments.json" || exit 1
-          # The validated PR block the publish job wrote into the body (base64), if any.
-          pr_block=()
-          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' \
-            | sed -n 's/.*<!-- staff-pr-block:v1 \([A-Za-z0-9+/=]*\) -->.*/\1/p' | head -n 1 > "$work/block.b64"
-          if [ -s "$work/block.b64" ] && base64 -d "$work/block.b64" > "$work/block.json" 2>/dev/null; then
-            pr_block=(--pr-block "$work/block.json")
+          if [ "$CHECK" = qa ]; then
+            MARKER="<!-- staff-qa-diff-check:v1 -->"
+            # The maps and the cited requirements, rules and interfaces as they are on main now, never the PR's.
+            mkdir -p "$work/main"
+            git -C head archive "refs/remotes/origin/$DEFAULT_BRANCH" .staff requirements knowledge architecture \
+              | tar -x -C "$work/main" || exit 1
+            desc=$(python staff/harness/qa_diff_check.py \
+              --repo head --base "$BASE_SHA" --head "$HEAD_SHA" --base-ref "$BASE_REF" --truth "$work/main" \
+              --test-map "$work/main/.staff/tests.yml" --code-map "$work/main/.staff/code.yml" \
+              --operators staff/governance/operators.yml --comments "$work/comments.json" \
+              --out "$work/result.json" --summary "$work/summary.md")
+            rc=$?
+          else
+            MARKER="<!-- staff-dev-diff-check:v1 -->"
+            # The code map from the base commit: a PR can't loosen the rules it is checked against.
+            git -C head show "$BASE_SHA:.staff/code.yml" > "$work/code.yml" || exit 1
+            # The validated PR block the publish job wrote into the body (base64), if any.
+            pr_block=()
+            gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' \
+              | sed -n 's/.*<!-- staff-pr-block:v1 \([A-Za-z0-9+/=]*\) -->.*/\1/p' | head -n 1 > "$work/block.b64"
+            if [ -s "$work/block.b64" ] && base64 -d "$work/block.b64" > "$work/block.json" 2>/dev/null; then
+              pr_block=(--pr-block "$work/block.json")
+            fi
+            desc=$(python staff/harness/dev_diff_check.py \
+              --repo head --base "$BASE_SHA" --head "$HEAD_SHA" \
+              --code-map "$work/code.yml" --schema staff/plugins/staff-engineering/schemas/code-map.schema.json \
+              --operators staff/governance/operators.yml --comments "$work/comments.json" "${pr_block[@]}" \
+              --out "$work/result.json" --summary "$work/summary.md")
+            rc=$?
           fi
-          desc=$(python staff/harness/dev_diff_check.py \
-            --repo head --base "$BASE_SHA" --head "$HEAD_SHA" \
-            --code-map "$work/code.yml" --schema staff/plugins/staff-engineering/schemas/code-map.schema.json \
-            --operators staff/governance/operators.yml --comments "$work/comments.json" "${pr_block[@]}" \
-            --out "$work/result.json" --summary "$work/summary.md")
-          rc=$?
           case "$rc" in
             0) state=success ;;
             1) state=failure ;;
