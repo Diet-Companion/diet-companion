@@ -39,7 +39,8 @@
 #       review  an operator submits a review requesting changes on the current head of an
 #               agent/developer/* PR (relayed by staff-developer-review.yml, which holds no permissions);
 #       check   the `ci` run on the Developer's own push to that PR fails in a required job (unit,
-#               integration). At most FIXUP_ROUNDS such rounds per PR, counted from the
+#               integration), or its PR contract check (staff/contract-check) does. At most
+#               FIXUP_ROUNDS such rounds per PR, both kinds together, counted from the
 #               [staff:check-round] marker in the branch's commit messages.
 #     The round reads the PR's operator reviews and comments, the failed jobs' log tails and the PR head's
 #     files as untrusted data (S-SEC-001), and pushes its new draft to the same branch.
@@ -64,7 +65,7 @@ on:
         required: true
         type: string
   workflow_run:
-    workflows: [ci, staff-developer-review]
+    workflows: [ci, staff-developer-review, staff-contract-check]
     types: [completed]
 
 permissions: {}
@@ -77,6 +78,9 @@ env:
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
   RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315
+  # Staff commit for the PR-round gate only (dev_pr_context.py gate), so the gate can change without moving
+  # the agent's own pin.
+  GATE_STAFF_SHA: c93f75b5274022eea89628d28ac55744a826643b
   CLAUDE_CODE_VERSION: 2.1.329
   DEVELOPER_BOT_LOGIN: diet-companion-engineering[bot]
   # S-DEV-033 starting value: $6 and 45 minutes. Runs bill to the operator's Claude subscription,
@@ -97,11 +101,13 @@ env:
 
 # One run per agent branch (agent/developer/<issue>), queued, never cancelled in progress, so a ticket
 # round and a PR round on the same issue never overlap. Unrelated events go to their own group, so they
-# can't displace a queued Developer run.
+# can't displace a queued Developer run. Nor can a check that passed: only a failed ci or contract check,
+# or a relayed review, joins the branch's group.
 concurrency:
   group: >-
     ${{ (github.event_name == 'workflow_dispatch' && format('staff-developer-agent/developer/{0}', inputs.issue)) ||
         (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'agent/developer/')
+         && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.name == 'staff-developer-review')
          && format('staff-developer-{0}', github.event.workflow_run.head_branch)) ||
         (((github.event_name == 'issues' && startsWith(github.event.label.name, 'dev:')) ||
           (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/developer')))
@@ -120,6 +126,9 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        ((github.event.workflow_run.name == 'ci' && github.event.workflow_run.event == 'pull_request' &&
          github.event.workflow_run.conclusion == 'failure') ||
+        (github.event.workflow_run.name == 'staff-contract-check' &&
+         github.event.workflow_run.event == 'pull_request_target' &&
+         github.event.workflow_run.conclusion == 'failure') ||
         (github.event.workflow_run.name == 'staff-developer-review' &&
          github.event.workflow_run.conclusion == 'success'))) ||
       (github.event.issue.pull_request == null &&
@@ -137,7 +146,8 @@ jobs:
       contents: read
       issues: read
       pull-requests: read   # a PR round: the PR, its commits and reviews
-      actions: read         # a check round: the failed ci run's jobs
+      actions: read         # a check round: the failed run and its jobs
+      statuses: read        # a check round: the contract check's verdict on the PR head
     outputs:
       allowed: ${{ steps.gate.outputs.allowed }}
       issue: ${{ steps.gate.outputs.issue }}
@@ -156,9 +166,20 @@ jobs:
           sparse-checkout: |
             governance
             harness
+      - name: Check out the PR-round gate at its own pin (PR rounds only)
+        if: github.event_name == 'workflow_run'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.STAFF_REPO }}
+          ref: ${{ env.GATE_STAFF_SHA }}
+          path: staff-gate
+          persist-credentials: false
+          sparse-checkout: |
+            governance
+            harness
       - name: Install harness dependencies (PR rounds only)
         if: github.event_name == 'workflow_run'
-        run: python3 -m pip install --no-deps --only-binary ':all:' -q -r staff/harness/requirements.txt
+        run: python3 -m pip install --no-deps --only-binary ':all:' -q -r staff-gate/harness/requirements.txt
       - name: Gate (switch, command, operator)
         id: gate
         env:
@@ -185,7 +206,11 @@ jobs:
             case "$WR_BRANCH" in agent/developer/[1-9]*) ;; *) deny "not a Developer branch" ;; esac
             case "${WR_BRANCH#agent/developer/}" in *[!0-9]*) deny "not a Developer branch" ;; esac
             case "$WR_RUN_ID" in ''|*[!0-9]*) deny "bad run id" ;; esac
-            kind=check; [ "$WR_NAME" = staff-developer-review ] && kind=review
+            case "$WR_NAME" in
+              staff-developer-review) kind=review ;;
+              staff-contract-check) kind=contract ;;
+              *) kind=check ;;
+            esac
             g="$RUNNER_TEMP/gate"; mkdir -p "$g"
             pr=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$WR_BRANCH" --jq '.[0].number // empty')
             case "$pr" in ''|*[!0-9]*) echo "No open PR for $WR_BRANCH; skipping."; echo "allowed=false" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
@@ -195,13 +220,19 @@ jobs:
             if [ "$kind" = review ]; then
               gh api --paginate --slurp "repos/$REPO/pulls/$pr/reviews?per_page=100" > "$g/reviews.json"
               extra=(--reviews "$g/reviews.json")
+            elif [ "$kind" = contract ]; then
+              gh api "repos/$REPO/actions/runs/$WR_RUN_ID" > "$g/run.json"
+              head_sha=$(jq -r '.head.sha' "$g/pr.json")
+              case "$head_sha" in *[!0-9a-f]*|'') deny "bad head commit" ;; esac
+              gh api --paginate --slurp "repos/$REPO/commits/$head_sha/statuses?per_page=100" > "$g/statuses.json"
+              extra=(--run "$g/run.json" --statuses "$g/statuses.json")
             else
               gh api "repos/$REPO/actions/runs/$WR_RUN_ID" > "$g/run.json"
               gh api --paginate --slurp "repos/$REPO/actions/runs/$WR_RUN_ID/jobs?per_page=100" > "$g/jobs.json"
               extra=(--run "$g/run.json" --jobs "$g/jobs.json")
             fi
-            python3 staff/harness/dev_pr_context.py gate --kind "$kind" --pr "$g/pr.json" \
-              --commits "$g/commits.json" "${extra[@]}" --operators staff/governance/operators.yml \
+            python3 staff-gate/harness/dev_pr_context.py gate --kind "$kind" --pr "$g/pr.json" \
+              --commits "$g/commits.json" "${extra[@]}" --operators staff-gate/governance/operators.yml \
               --bot-login "$DEVELOPER_BOT_LOGIN" --repo "$REPO" --required-jobs "$REQUIRED_JOBS" \
               --max-check-rounds "$FIXUP_ROUNDS" --out "$g/gate.json"
             if [ "$(jq -r '.allowed' "$g/gate.json")" != true ]; then
@@ -209,7 +240,8 @@ jobs:
               echo "allowed=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
             issue=$(jq -r '.issue' "$g/gate.json"); check_round=$(jq -r '.check_round' "$g/gate.json")
-            trigger="$kind"
+            trigger=$(jq -r '.trigger' "$g/gate.json")   # review or check; a contract round is a check round
+            case "$trigger" in review|check) ;; *) deny "bad gate output" ;; esac
             case "$issue$check_round" in *[!0-9]*) deny "bad gate output" ;; esac
             meta=$(gh api "repos/$REPO/issues/$issue" \
               --jq '[(.pull_request != null), .state, ([.labels[].name | select(startswith("dev:"))] | length)] | @tsv')
@@ -392,6 +424,7 @@ jobs:
           TRIGGER: ${{ needs.gate.outputs.trigger }}
           CHECK_ROUND: ${{ needs.gate.outputs.check_round }}
           WR_RUN_ID: ${{ github.event.workflow_run.id }}
+          WR_NAME: ${{ github.event.workflow_run.name }}
         run: |
           set -euo pipefail
           p="$WORK/pr"; mkdir -p "$p/head" "$p/logs"
@@ -417,20 +450,27 @@ jobs:
           extra=()
           if [ "$TRIGGER" = check ]; then
             case "$WR_RUN_ID" in ''|*[!0-9]*) echo "::error::bad run id"; exit 1 ;; esac
-            gh api --paginate --slurp "repos/$REPO/actions/runs/$WR_RUN_ID/jobs?per_page=100" \
-              | jq -r --arg req "$REQUIRED_JOBS" '($req | split(",")) as $r | .[].jobs[]
-                  | select((.conclusion == "failure" or .conclusion == "timed_out") and (.name | IN($r[]))) | "\(.id)\t\(.name)"' \
-              | while IFS=$'\t' read -r id name; do
-                  case "$id" in *[!0-9]*) continue ;; esac
-                  case "$name" in *[!a-z0-9_-]*) continue ;; esac
-                  # The end of the log is where the failures are; timestamps dropped to save room. Test runners
-                  # colour their output, and gh refuses to print a body with terminal escape sequences unless
-                  # allowed; the sequences and any other control characters (tab and newline kept) are stripped
-                  # before the tail is written, so none reaches the model or a terminal.
-                  gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$id/logs" \
-                    | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/^[0-9T:.-]+Z //' | tr -d '\000-\010\013-\037\177' \
-                    | tail -c 6000 > "$p/logs/$name.log"
-                done
+            if [ "$WR_NAME" = staff-contract-check ]; then
+              # The failed rules of the contract check, from the artifact of the run the gate accepted.
+              gh run download "$WR_RUN_ID" --repo "$REPO" -n contract-check-result -D "$p/contract"
+              jq -r '"PR contract check, failed rules:", (.failures[] | "- \(.check): \(.text)")' \
+                "$p/contract/result.json" | tr -d '\000-\010\013-\037\177' > "$p/logs/contract-check.log"
+            else
+              gh api --paginate --slurp "repos/$REPO/actions/runs/$WR_RUN_ID/jobs?per_page=100" \
+                | jq -r --arg req "$REQUIRED_JOBS" '($req | split(",")) as $r | .[].jobs[]
+                    | select((.conclusion == "failure" or .conclusion == "timed_out") and (.name | IN($r[]))) | "\(.id)\t\(.name)"' \
+                | while IFS=$'\t' read -r id name; do
+                    case "$id" in *[!0-9]*) continue ;; esac
+                    case "$name" in *[!a-z0-9_-]*) continue ;; esac
+                    # The end of the log is where the failures are; timestamps dropped to save room. Test runners
+                    # colour their output, and gh refuses to print a body with terminal escape sequences unless
+                    # allowed; the sequences and any other control characters (tab and newline kept) are stripped
+                    # before the tail is written, so none reaches the model or a terminal.
+                    gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$id/logs" \
+                      | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/^[0-9T:.-]+Z //' | tr -d '\000-\010\013-\037\177' \
+                      | tail -c 6000 > "$p/logs/$name.log"
+                  done
+            fi
             extra=(--failed-logs "$p/logs" --check-round "$CHECK_ROUND")
           fi
           python staff/harness/dev_pr_context.py bundle --input "$WORK/input/input.json" --trigger "$TRIGGER" \
