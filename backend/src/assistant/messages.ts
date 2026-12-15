@@ -196,6 +196,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const tx = new MessageTransaction(deps.messages, today, receivedAt);
     let result: LoopResult;
     let warnMonth: string | undefined;
+    // The ids of the Owner message and the reply, reserved only when this message wrote something (ADR-034/C-014).
+    let reserved: { owner: string; reply: string } | undefined;
     try {
       const loop = await runLoop(
         {
@@ -212,7 +214,17 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       );
       // The warning check is read-only and runs before the commit; the month is marked after it (ADR-035/C-024).
       if (loop.ok && spend) warnMonth = await warningMonth(spend);
-      result = await finish(tx, loop);
+      // The undo rows go in with the reply's id before the commit, so they commit or roll back with the writes.
+      let toFinish: LoopResult = loop;
+      if (loop.ok && tx.hasUndoRecords()) {
+        try {
+          reserved = deps.conversations.reserveIds();
+          await tx.flushUndo(reserved.reply);
+        } catch {
+          toFinish = { ok: false, reason: "assistant.save_failed" };
+        }
+      }
+      result = await finish(tx, toFinish);
     } catch (error) {
       await tx.rollback();
       throw error;
@@ -240,8 +252,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     }
     const stored = await deps.conversations.append(
       today,
-      { text, at: receivedAt },
-      { text: answer, outcome, screen_ref: screenRef, at: clock() },
+      { text, at: receivedAt, id: reserved?.owner },
+      { text: answer, outcome, screen_ref: screenRef, at: clock(), id: reserved?.reply },
     );
     // Only an answered, stored reply marks the month warned, so a failed message never does.
     let spendWarning = false;

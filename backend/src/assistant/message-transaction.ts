@@ -1,12 +1,32 @@
 import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
-import { sortEntries, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
+import { DayClosedError, sortEntries, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
-import type { MessageHandle, MessageStore } from "./message-store.js";
+import type { MessageHandle, MessageStore, UndoRecord } from "./message-store.js";
 
 class RolledBack extends Error {}
 
 /** A message names a second day for its entries: one message logs to one day (ADR-046/C-015). */
 export class OneDayPerMessageError extends Error {}
+
+/** What an undo did (REQ-027, ADR-034/C-015). */
+export interface UndoneReply {
+  outcome: "removed" | "removed_some_gone" | "already_gone" | "changed";
+  /** The ids of the entries removed now, in the order they were saved. */
+  removed: string[];
+  /** The ids of the entries that were already gone (deleted on a screen since). */
+  alreadyGone: string[];
+  /** The entry whose amount went back, when an amount was changed back. */
+  changedId: string | undefined;
+  /** The day of the entries the undo touched; undefined when it touched no entry. */
+  day: string | undefined;
+  /** The products soft-deleted now. */
+  productIds: string[];
+}
+
+export type UndoAnswer =
+  | { done: UndoneReply }
+  | { refusal: "nothing_to_undo" }
+  | { refusal: "day_closed"; day: string };
 
 /**
  * The one transaction of an assistant message (ADR-034/C-013, ADR-046/C-015). It holds the store's handle open from the
@@ -20,12 +40,22 @@ export class MessageTransaction {
   readonly savedProductIds: string[] = [];
   /** Plain lines the server adds to the reply, such as a closed day (REQ-026/AC-012, AC-013, AC-015). */
   readonly notices: string[] = [];
+  /** The inverse of every write of this message, in order; flushUndo stores them with the reply's id (ADR-034/C-014). */
+  readonly undoRecords: UndoRecord[] = [];
+  /** The replies of today's conversation, oldest first: the ones an undo may reverse (ADR-034/C-015). */
+  undoReplyIds: readonly string[] = [];
   /** The day this message's entries go to, once an entry operation has asked for one. */
   entryDay: string | undefined;
   /** The id of the entry this message changed (REQ-027). A message changes at most one entry. */
   changedId: string | undefined;
   /** Why the change tool changed nothing: no entry matched, or today is closed (REQ-027/AC-015, AC-019). */
   changeRefusal: "no_match" | "day_closed" | undefined;
+  /** What this message's undo did (REQ-027). A message undoes one reply at most. */
+  undone: UndoneReply | undefined;
+  /** Why the undo tool undid nothing: no reply to undo, or the day is closed (REQ-027/AC-017, AC-018). */
+  undoRefusal: "nothing_to_undo" | "day_closed" | undefined;
+  /** True once the redo tool was called: it always refuses (REQ-027/AC-027). */
+  redoRefused = false;
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;
@@ -80,6 +110,7 @@ export class MessageTransaction {
     const saved = await addEntryWork(deps, body, meal, tx);
     await handle.markEntry(saved.id);
     this.savedIds.push(saved.id);
+    this.undoRecords.push({ kind: "entry_created", day: day ?? this.day, entry_id: saved.id });
     return saved;
   }
 
@@ -87,7 +118,8 @@ export class MessageTransaction {
    * Changes the amount of today's log entry whose product name contains `name`, ignoring letter case, whether the
    * assistant or a screen saved it (REQ-027/AC-029). With several matches the one saved last is changed: the latest
    * creation time, and on a tie the one later in day order (later meal, then higher position). The change goes through
-   * changeEntryWork, the function behind changeLogEntry (ADR-044/C-002). Returns undefined when no entry matches.
+   * changeEntryWork, the function behind changeLogEntry (ADR-044/C-002). The amount before is kept as the undo record.
+   * Returns undefined when no entry matches.
    * Throws DayClosedError (also when nothing would match), OneDayPerMessageError, EntryMissing, EntryRefused or a store error.
    */
   async changeEntry(deps: PlanRouteDeps, name: string, body: Record<string, unknown>): Promise<StoredEntry | undefined> {
@@ -105,6 +137,13 @@ export class MessageTransaction {
     if (!winner) return undefined;
     const saved = await changeEntryWork(deps, body, winner.id, tx);
     this.changedId = saved.id;
+    this.undoRecords.push({
+      kind: "amount_changed",
+      day: this.day,
+      entry_id: saved.id,
+      grams: winner.grams,
+      pieces: winner.pieces,
+    });
     return saved;
   }
 
@@ -114,11 +153,13 @@ export class MessageTransaction {
    * the errors of addEntry for the day.
    */
   async addDish(deps: PlanRouteDeps, dishId: string, meal: Meal, day?: string): Promise<StoredEntry[]> {
-    const { handle, tx } = await this.entryTx(day ?? this.day);
+    const forDay = day ?? this.day;
+    const { handle, tx } = await this.entryTx(forDay);
     const saved = await dishPickWork(deps, dishId, meal, tx);
     for (const entry of saved) {
       await handle.markEntry(entry.id);
       this.savedIds.push(entry.id);
+      this.undoRecords.push({ kind: "entry_created", day: forDay, entry_id: entry.id });
     }
     return saved;
   }
@@ -128,7 +169,77 @@ export class MessageTransaction {
     const handle = await this.open();
     const saved = await handle.addProduct(product);
     this.savedProductIds.push(saved.id);
+    this.undoRecords.push({ kind: "product_created", product_id: saved.id });
     return saved;
+  }
+
+  /** True when this message wrote something that an undo could reverse, or undid a reply. */
+  hasUndoRecords(): boolean {
+    return this.undoRecords.length > 0;
+  }
+
+  /**
+   * Writes the undo rows of this message with the id of its reply, in the same transaction, before the commit
+   * (ADR-034/C-013, C-014). Call it once. A message with no undo records writes nothing.
+   */
+  async flushUndo(replyId: string): Promise<void> {
+    if (this.undoRecords.length === 0) return;
+    const handle = await this.open();
+    await handle.writeUndo(replyId, this.undoRecords);
+  }
+
+  /**
+   * Reverses the newest reply of today's conversation that has undo records and is not undone yet (ADR-034/C-015).
+   * Entries it created are removed, also when they were edited on a screen since; an entry deleted on a screen since is
+   * reported as already gone and never recreated. A changed amount goes back to the amount before. Products it created
+   * are soft-deleted, unless they were deleted or replaced since. A closed day refuses the whole undo and writes nothing,
+   * so the reply stays undoable (R-013). The reply's own undid row is stored with the reply (flushUndo).
+   */
+  async undoLast(): Promise<UndoAnswer> {
+    const handle = await this.open();
+    const { rows, undone } = await handle.readUndo(this.undoReplyIds);
+    const done = new Set(undone);
+    const target = [...this.undoReplyIds].reverse().find((id) => !done.has(id) && rows.some((row) => row.reply_id === id));
+    if (target === undefined) return { refusal: "nothing_to_undo" };
+    const records = rows.filter((row) => row.reply_id === target).map((row) => row.record);
+    // One message logs to one day (ADR-046/C-015), so a reply's entry records all name the same day.
+    const days = records.flatMap((record) =>
+      record.kind === "entry_created" || record.kind === "amount_changed" ? [record.day] : [],
+    );
+    const day = days[0];
+    const answer: UndoneReply = { outcome: "removed", removed: [], alreadyGone: [], changedId: undefined, day, productIds: [] };
+    if (day !== undefined) {
+      let tx: PlanTx;
+      try {
+        tx = (await this.entryTx(day)).tx;
+      } catch (error) {
+        if (error instanceof DayClosedError) return { refusal: "day_closed", day };
+        throw error;
+      }
+      for (const record of records) {
+        if (record.kind === "entry_created") {
+          if (await tx.remove(record.entry_id)) answer.removed.push(record.entry_id);
+          else answer.alreadyGone.push(record.entry_id);
+        } else if (record.kind === "amount_changed") {
+          if (await tx.setAmount(record.entry_id, { grams: record.grams, pieces: record.pieces })) {
+            answer.changedId = record.entry_id;
+          } else {
+            answer.alreadyGone.push(record.entry_id);
+          }
+        }
+      }
+    }
+    for (const record of records) {
+      if (record.kind === "product_created" && (await handle.softDeleteProduct(record.product_id, this.at))) {
+        answer.productIds.push(record.product_id);
+      }
+    }
+    this.undoRecords.push({ kind: "undid", reply_id: target });
+    if (answer.changedId !== undefined) answer.outcome = "changed";
+    else if (answer.removed.length > 0) answer.outcome = answer.alreadyGone.length > 0 ? "removed_some_gone" : "removed";
+    else if (answer.alreadyGone.length > 0) answer.outcome = "already_gone";
+    this.undone = answer;
+    return { done: answer };
   }
 
   /** Commits once, after the final answer. Throws when the store cannot commit, or when an entry operation was refused. */

@@ -18,11 +18,16 @@ export interface ConversationStore {
   turnsOf(day: string): Promise<StoredTurn[]>;
   /** The days that have a stored conversation, newest first, each with its message count. Never deletes. */
   listDays(): Promise<Array<{ date: string; message_count: number }>>;
+  /**
+   * Reserves the ids of the next Owner message and its reply before the commit, so the undo rows can carry the reply's
+   * id (ADR-034/C-013, C-014). Pass them to append. A message that wrote nothing never reserves.
+   */
+  reserveIds(): { owner: string; reply: string };
   /** Stores the Owner message and the reply; gives the reply's number in the day's conversation, from 1. */
   append(
     day: string,
-    owner: { text: string; at: Date },
-    reply: { text: string; outcome: string; screen_ref: string | null; at: Date },
+    owner: { text: string; at: Date; id?: string | undefined },
+    reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
   ): Promise<{ replyNumber: number }>;
 }
 
@@ -42,16 +47,20 @@ export class InMemoryConversationStore implements ConversationStore {
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }
 
+  reserveIds(): { owner: string; reply: string } {
+    return { owner: this.newId(), reply: this.newId() };
+  }
+
   async append(
     day: string,
-    owner: { text: string; at: Date },
-    reply: { text: string; outcome: string; screen_ref: string | null; at: Date },
+    owner: { text: string; at: Date; id?: string | undefined },
+    reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
   ): Promise<{ replyNumber: number }> {
     const turns = this.days.get(day) ?? [];
     const next: StoredTurn[] = [
       ...turns,
       {
-        id: this.newId(),
+        id: owner.id ?? this.newId(),
         sequence: turns.length + 1,
         role: "owner",
         text: owner.text,
@@ -60,7 +69,7 @@ export class InMemoryConversationStore implements ConversationStore {
         created_at: owner.at,
       },
       {
-        id: this.newId(),
+        id: reply.id ?? this.newId(),
         sequence: turns.length + 2,
         role: "assistant",
         text: reply.text,
