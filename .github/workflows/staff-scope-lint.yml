@@ -28,6 +28,8 @@ jobs:
             # .github/, .staff/, architecture/, requirements/, knowledge/, AGENTS.md or tests/ (QA).
             # Which of these files need a sign-off is staff/diff-check's job (S-DEV-018).
             agent/developer/*)          allow='^((client|backend|label-reader)/.+|package\.json|package-lock\.json|tsconfig\.base\.json|vitest\.config\.ts|vitest\.workspace\.ts|eslint\.config\.js|\.prettierrc\.json|playwright\.config\.ts)$' ;;
+            # API test generator (S-QA-014): the api layer's paths and fixtures in .staff/tests.yml.
+            agent/test-gen-api/*)       allow='^tests/api/(support/.+|(.+/)?[^/]+\.api\.test\.ts)$' ;;
             agent/*)                   echo "::error::Unknown agent branch prefix '$HEAD_REF'; failing closed (S-ARCH-003)."; exit 1 ;;
             *)                          echo "Human branch '$HEAD_REF': no agent scope applies."; exit 0 ;;
           esac
