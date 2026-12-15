@@ -23,5 +23,15 @@
     "name": "change_entry",
     "description": "Change the amount of an entry in today's log. Give the product's name as the Owner said it and the new amount: grams or pieces, a whole number of 1 or more. The app finds the entry itself: among today's entries whose product name contains the name, ignoring letter case, it changes the one saved last. It changes one entry per message, and not in a message that also logs. It cannot change the meal, the product or the day, remove an entry, or reach earlier days. An error comes back with its code: entry.no_match, day.closed, entry.invalid (with its reasons, such as piece_without_weight), change.one_per_message or tool.input_invalid. Nothing changes on an error.",
     "input_schema": { "type": "object", "properties": { "product_name": { "type": "string", "minLength": 1 }, "grams": { "type": "integer", "minimum": 1 }, "pieces": { "type": "integer", "minimum": 1 } }, "required": ["product_name"], "additionalProperties": false }
+  },
+  {
+    "name": "undo_last",
+    "description": "Undo the newest reply of today's conversation that saved or changed something and is not undone yet. Takes no input: the app finds the reply itself, a reply that only asked or answered is passed over, and you never name a reply or an entry. It removes the entries the reply saved, also when they were edited on a screen since, puts a changed amount back, and removes a product the reply added; an entry deleted on a screen since is reported as already gone and never recreated. It undoes one reply per message, and not in a message that also logs, changes or adds. An error comes back with its code: undo.nothing_to_undo, day.closed, change.one_per_message or tool.input_invalid. Nothing changes on an error.",
+    "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
+    "name": "redo_last",
+    "description": "Redo an undo. This is not supported: it always comes back as the error redo.unsupported and changes nothing. Takes no input.",
+    "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
   }
 ]

@@ -9,7 +9,7 @@ import type { DayResult } from "../totals.js";
 import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
-import { MessageTransaction } from "./message-transaction.js";
+import { MessageTransaction, type UndoneReply } from "./message-transaction.js";
 import { dayTotals, savedEntriesBlock } from "./reply-block.js";
 import { runTool } from "./tools.js";
 
@@ -78,22 +78,55 @@ async function finish(tx: MessageTransaction, result: LoopResult): Promise<LoopR
 }
 
 /**
+ * The server's plain lines about an undo (REQ-027/AC-030 to AC-034): what was removed, put back or already gone, and the
+ * name of a product removed with its reply. Worked out from the stored data after the commit, never typed by the model.
+ * A failure to read a product name leaves that line out.
+ */
+async function undoLines(deps: PlanRouteDeps, undone: UndoneReply): Promise<string[]> {
+  const lines: string[] = [];
+  const removed = undone.removed.length;
+  const gone = undone.alreadyGone.length;
+  if (undone.changedId !== undefined) lines.push("The amount was put back to what it was before the change.");
+  if (removed > 0) lines.push(`Undid the last reply: ${removed} ${removed === 1 ? "entry" : "entries"} removed.`);
+  if (gone > 0) {
+    lines.push(
+      `${gone} ${gone === 1 ? "entry was" : "entries were"} already deleted, so ${gone === 1 ? "it was" : "they were"} left alone.`,
+    );
+  }
+  const names: string[] = [];
+  for (const id of undone.productIds) {
+    try {
+      const found = await deps.products.get(id);
+      if (found) names.push(found.product.name);
+    } catch {
+      // The line is left out.
+    }
+  }
+  if (names.length > 0) lines.push(`Removed the product ${names.join(", ")} that the last reply added.`);
+  if (lines.length === 0) lines.push("There was nothing left to undo from the last reply.");
+  return lines;
+}
+
+/**
  * The reply of a message: the server's lines and day totals first when entries were saved or changed (REQ-026/AC-002,
- * REQ-027/AC-028), then the server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then the
- * model's own words, such as a question about an item that was not saved. The entries are committed by now, so a failure
- * to build the block sends the other parts alone. `day` is the day the entries went to.
+ * REQ-027/AC-028) or an undo reversed a reply (`lead` and `showBlock`), then the server's plain lines about a closed or
+ * later day (REQ-026/AC-012, AC-013, AC-015), then the model's own words, such as a question about an item that was not
+ * saved. The entries are committed by now, so a failure to build the block sends the other parts alone. `day` is the day
+ * the entries went to.
  */
 async function replyText(
   deps: PlanRouteDeps,
   day: string,
   shownIds: readonly string[],
+  showBlock: boolean,
+  lead: readonly string[],
   notices: readonly string[],
   modelText: string,
 ): Promise<string> {
-  const parts: string[] = [];
-  if (shownIds.length > 0) {
+  const parts: string[] = [...lead];
+  if (shownIds.length > 0 || showBlock) {
     try {
-      parts.push(await savedEntriesBlock(deps, day, shownIds));
+      parts.push((await savedEntriesBlock(deps, day, shownIds)).trim());
     } catch {
       // The model's words alone.
     }
@@ -102,11 +135,17 @@ async function replyText(
   return parts.join("\n\n");
 }
 
-/** The outcome code of a completed reply (IF-001@2.3.0 AssistantOutcome): changed, saved, a refusal of the change, or answered. */
+/**
+ * The outcome code of a completed reply (IF-001@2.3.0 AssistantOutcome): changed, what an undo did, saved, a refusal of
+ * the change or the undo, redo_unsupported, or answered.
+ */
 function replyOutcome(tx: MessageTransaction): string {
   if (tx.changedId !== undefined) return "changed";
+  if (tx.undone !== undefined) return tx.undone.outcome;
   if (tx.savedIds.length > 0 || tx.savedProductIds.length > 0) return "saved";
-  return tx.changeRefusal ?? "answered";
+  if (tx.undoRefusal !== undefined) return tx.undoRefusal;
+  if (tx.changeRefusal !== undefined) return tx.changeRefusal;
+  return tx.redoRefused ? "redo_unsupported" : "answered";
 }
 
 /**
@@ -194,6 +233,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const earlier = await deps.conversations.turnsOf(today);
     const history = earlier.map((turn) => ({ role: turn.role === "owner" ? "user" : "assistant", content: turn.text }));
     const tx = new MessageTransaction(deps.messages, today, receivedAt);
+    // The replies of today's conversation, oldest first: the only ones an undo may reverse (ADR-034/C-015, REQ-027/AC-017).
+    tx.undoReplyIds = earlier.filter((turn) => turn.role === "assistant").map((turn) => turn.id);
     let result: LoopResult;
     let warnMonth: string | undefined;
     // The ids of the Owner message and the reply, reserved only when this message wrote something (ADR-034/C-014).
@@ -236,14 +277,31 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
 
     // After the commit, in their own step: the Owner message and the completed reply (ADR-034/C-013).
     // The entries went to one day, today unless the message named an earlier one (REQ-026/AC-014).
+    // An undo works on the day of the reply it reversed, or points to that day when it is closed (REQ-027/AC-018).
     const outcome = replyOutcome(tx);
     const loggedDay = tx.entryDay ?? today;
-    const changedId = tx.changedId;
-    const pointsToLog = changedId !== undefined || tx.savedIds.length > 0 || tx.changeRefusal === "day_closed";
+    const undone = tx.undone;
+    const changedId = tx.changedId ?? undone?.changedId;
+    const undoShown = undone !== undefined && (undone.removed.length > 0 || undone.changedId !== undefined);
+    const pointsToLog =
+      changedId !== undefined ||
+      tx.savedIds.length > 0 ||
+      tx.changeRefusal === "day_closed" ||
+      tx.undoRefusal === "day_closed" ||
+      undone?.day !== undefined;
     const screenRef = pointsToLog ? `log:${loggedDay}` : null;
-    const answer = await replyText(deps, loggedDay, changedId !== undefined ? [changedId] : tx.savedIds, tx.notices, result.text);
+    const lead = undone ? await undoLines(deps, undone) : [];
+    const answer = await replyText(
+      deps,
+      loggedDay,
+      changedId !== undefined ? [changedId] : tx.savedIds,
+      undoShown,
+      lead,
+      tx.notices,
+      result.text,
+    );
     let totals: DayResult | null = null;
-    if (changedId !== undefined) {
+    if (changedId !== undefined || undoShown) {
       try {
         totals = await dayTotals(deps, loggedDay);
       } catch {
@@ -274,8 +332,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       spend_warning: spendWarning,
       screen_ref: screenRef,
       changed_entry_id: changedId ?? null,
-      removed_entry_ids: [],
-      already_gone_entry_ids: [],
+      removed_entry_ids: undone?.removed ?? [],
+      already_gone_entry_ids: undone?.alreadyGone ?? [],
       saved_entry_ids: tx.savedIds,
       totals,
     });
