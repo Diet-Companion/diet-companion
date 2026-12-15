@@ -15,6 +15,8 @@ interface Row {
   day: string;
   kind: EntryKind;
   entry: StoredEntry;
+  /** The time the entry was saved, as day_entries.created_at holds it. Kept through an amount change. */
+  at: Date;
 }
 
 /** A fake PlanStore (and DayCloser) for unit tests. It follows the contract of PlanStore, including the rollback on a throw. */
@@ -99,7 +101,7 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
     return [...this.days.keys()].sort()[0];
   }
 
-  async mutate<T>(day: string, _at: Date, work: (tx: PlanTx) => Promise<T>, kind: EntryKind = "plan"): Promise<T> {
+  async mutate<T>(day: string, at: Date, work: (tx: PlanTx) => Promise<T>, kind: EntryKind = "plan"): Promise<T> {
     if (this.days.get(day)?.closed_at != null) throw new DayClosedError();
     // Every write of this change records its own undo step. A throw runs them in reverse, so a write that another change
     // made while this one was waiting (a screen entry during an assistant message) stays.
@@ -107,7 +109,7 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
     const hadDay = this.days.has(day);
     if (!hadDay) this.days.set(day, { closed_at: null });
     try {
-      return await work(this.tx(day, kind, undo));
+      return await work(this.tx(day, kind, undo, at));
     } catch (error) {
       for (const step of undo.reverse()) step();
       if (!hadDay && this.days.get(day)?.closed_at == null && !this.rows.some((r) => r.day === day)) {
@@ -117,7 +119,7 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
     }
   }
 
-  private tx(day: string, kind: EntryKind, undo: Array<() => void>): PlanTx {
+  private tx(day: string, kind: EntryKind, undo: Array<() => void>, at: Date): PlanTx {
     const own = (r: Row): boolean => r.day === day && r.kind === kind;
     const track = (id: string, value: boolean | undefined): void => {
       const previous = this.tracking.get(id);
@@ -137,7 +139,7 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
         const same = this.rows.filter((r) => own(r) && r.entry.meal === entry.meal);
         const position = same.reduce((max, r) => Math.max(max, r.entry.position + 1), 0);
         const saved: StoredEntry = { ...entry, id: this.newId(), position };
-        const row: Row = { day, kind, entry: saved };
+        const row: Row = { day, kind, entry: saved, at };
         this.rows = [...this.rows, row];
         undo.push(() => {
           this.rows = this.rows.filter((r) => r !== row);
@@ -155,7 +157,7 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
         const found = this.rows.find((r) => own(r) && r.entry.id === id);
         if (!found) return undefined;
         const changed: StoredEntry = { ...found.entry, grams: amount.grams, pieces: amount.pieces };
-        const next: Row = { day, kind, entry: changed };
+        const next: Row = { day, kind, entry: changed, at: found.at };
         this.rows = this.rows.map((r) => (r === found ? next : r));
         undo.push(() => {
           this.rows = this.rows.map((r) => (r === next ? found : r));
@@ -175,6 +177,7 @@ export class InMemoryPlanStore implements PlanStore, DayCloser {
       },
       list: async (meal: Meal, other: EntryKind = kind): Promise<StoredEntry[]> =>
         sortEntries(this.rows.filter((r) => r.day === day && r.kind === other && r.entry.meal === meal).map((r) => r.entry)),
+      listCreated: async () => this.rows.filter(own).map((r) => ({ entry: r.entry, created_at: r.at })),
       suggestions: async (meal: Meal): Promise<Record<string, boolean>> => {
         const out: Record<string, boolean> = {};
         for (const r of this.rows) {

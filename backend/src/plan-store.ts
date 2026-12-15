@@ -83,6 +83,11 @@ export interface PlanTx {
   remove(id: string): Promise<boolean>;
   /** The entries of this day and meal in position order, of the kind of this change unless another kind is named. */
   list(meal: Meal, kind?: EntryKind): Promise<StoredEntry[]>;
+  /**
+   * Every entry of this day and of the kind of this change, in no set order, with the time it was saved (day_entries.created_at).
+   * Read by the assistant to find the entry saved last. The time is never put in a response.
+   */
+  listCreated(): Promise<Array<{ entry: StoredEntry; created_at: Date }>>;
   /** The edited flags of the suggested plan entries of this day and meal. */
   suggestions(meal: Meal): Promise<Record<string, boolean>>;
 }

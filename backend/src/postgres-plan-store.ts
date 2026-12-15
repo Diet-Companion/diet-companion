@@ -206,6 +206,13 @@ export class PostgresPlanStore implements PlanStore, DayCloser {
         );
         return found.rows;
       },
+      listCreated: async (): Promise<Array<{ entry: StoredEntry; created_at: Date }>> => {
+        const found = await client.query<StoredEntry & { created_at: Date }>(
+          `SELECT ${COLUMNS}, created_at FROM day_entries WHERE kind = $2::text AND day = $1::date`,
+          [day, kind],
+        );
+        return found.rows.map(({ created_at, ...entry }) => ({ entry, created_at }));
+      },
       suggestions: async (meal: Meal): Promise<Record<string, boolean>> => {
         const found = await client.query<{ entry_id: string; edited: boolean }>(
           `SELECT s.entry_id, s.edited FROM suggested_entries s JOIN day_entries d ON d.id = s.entry_id
