@@ -1,6 +1,6 @@
 import type { PlanStore, PlanTx } from "../plan-store.js";
 import type { InMemoryProductStore } from "../products.js";
-import type { MessageHandle, MessageStore } from "./message-store.js";
+import type { MessageHandle, MessageStore, UndoRow } from "./message-store.js";
 
 class RolledBack extends Error {}
 
@@ -23,20 +23,31 @@ interface Session {
 
 /**
  * The handle on in-memory stores (ADR-046/C-017). Entry operations go through the plan store's mutate of the day with
- * kind log, opened on the first entries() call (for the day that call names, else the run's day); product and mark
- * operations keep an undo step each, so a rollback restores the products, shop_order and assistant_marks. Without a
- * product store it serves entry operations only, which is how an app with a plan store that offers only mutate keeps
- * working; such a plan store keeps no entry marks.
+ * kind log, opened on the first entries() call (for the day that call names, else the run's day); product, mark and
+ * undo operations keep an undo step each, so a rollback restores the products, shop_order, assistant_marks and
+ * assistant_undo rows. Without a product store it serves entry operations only, which is how an app with a plan store
+ * that offers only mutate keeps working; such a plan store keeps no entry marks.
  */
 export class InMemoryMessageStore implements MessageStore {
+  /** The assistant_undo rows. Replaced, never edited in place. */
+  private undoRows: readonly UndoRow[] = [];
+  /** The end of the undo lock queue: a run that reads undo rows waits for the run that read them before it. */
+  private undoTail: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly plans: PlanStore,
     private readonly products?: InMemoryProductStore,
   ) {}
 
+  /** The stored assistant_undo rows, for tests. */
+  storedUndoRows(): readonly UndoRow[] {
+    return this.undoRows;
+  }
+
   async run<T>(day: string, at: Date, work: (handle: MessageHandle) => Promise<T>): Promise<T> {
-    const undo: Array<() => void> = [];
+    const undo: Array<() => void | Promise<void>> = [];
     const session: Session = {};
+    const lock: { release?: () => void } = {};
     const handle: MessageHandle = {
       entries: (forDay = day) => {
         session.entries ??= new Promise<PlanTx>((resolve, reject) => {
@@ -67,28 +78,68 @@ export class InMemoryMessageStore implements MessageStore {
         undo.push(added.undo);
         return added.product;
       },
+      writeUndo: async (replyId, records) => {
+        const added = records.map((record, index): UndoRow => ({ reply_id: replyId, seq: index + 1, record }));
+        this.undoRows = [...this.undoRows, ...added];
+        undo.push(() => {
+          this.undoRows = this.undoRows.filter((row) => !added.includes(row));
+        });
+      },
+      readUndo: async (replyIds) => {
+        if (!lock.release) {
+          const before = this.undoTail;
+          this.undoTail = new Promise<void>((resolve) => {
+            lock.release = resolve;
+          });
+          await before;
+        }
+        const wanted = new Set(replyIds);
+        const named = new Set<string>();
+        for (const row of this.undoRows) {
+          if (row.record.kind === "undid") named.add(row.record.reply_id);
+        }
+        return {
+          rows: this.undoRows.filter((row) => wanted.has(row.reply_id) && row.record.kind !== "undid"),
+          undone: replyIds.filter((id) => named.has(id)),
+        };
+      },
+      softDeleteProduct: async (id, at) => {
+        if (!this.products) throw new Error("this store has no product operations");
+        const store = this.products;
+        const found = await store.get(id);
+        if (!found || found.state.deleted_at !== null || found.state.replaced_by !== null) return false;
+        await store.softDelete(id, at);
+        undo.push(async () => {
+          await store.restore(id).catch(() => undefined);
+        });
+        return true;
+      },
     };
-    const undoProducts = (): void => {
-      for (const step of undo.splice(0).reverse()) step();
+    const undoProducts = async (): Promise<void> => {
+      for (const step of undo.splice(0).reverse()) await step();
     };
-    let result: T;
     try {
-      result = await work(handle);
-    } catch (error) {
-      undoProducts();
-      session.settle?.(false);
-      await session.finished?.catch(() => undefined);
-      throw error;
-    }
-    if (session.settle) {
-      session.settle(true);
+      let result: T;
       try {
-        await session.finished;
+        result = await work(handle);
       } catch (error) {
-        undoProducts();
+        await undoProducts();
+        session.settle?.(false);
+        await session.finished?.catch(() => undefined);
         throw error;
       }
+      if (session.settle) {
+        session.settle(true);
+        try {
+          await session.finished;
+        } catch (error) {
+          await undoProducts();
+          throw error;
+        }
+      }
+      return result;
+    } finally {
+      lock.release?.();
     }
-    return result;
   }
 }

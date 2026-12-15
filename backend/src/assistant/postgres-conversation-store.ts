@@ -30,11 +30,15 @@ export class PostgresConversationStore implements ConversationStore {
     return found.rows;
   }
 
+  reserveIds(): { owner: string; reply: string } {
+    return { owner: this.newId(), reply: this.newId() };
+  }
+
   /** One short transaction: the day's conversation is created when missing, then the two messages get the next sequences. */
   async append(
     day: string,
-    owner: { text: string; at: Date },
-    reply: { text: string; outcome: string; screen_ref: string | null; at: Date },
+    owner: { text: string; at: Date; id?: string | undefined },
+    reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
   ): Promise<{ replyNumber: number }> {
     const client = await this.pool.connect();
     try {
@@ -52,9 +56,9 @@ export class PostgresConversationStore implements ConversationStore {
       const next = last.rows[0]!.n + 1;
       const insert = `INSERT INTO messages (id, conversation_id, sequence, role, content, outcome, screen_ref, created_at)
          VALUES ($1::text, $2::text, $3::integer, $4::text, $5::text, $6::text, $7::text, $8::timestamptz)`;
-      await client.query(insert, [this.newId(), conversationId, next, "owner", owner.text, null, null, owner.at]);
+      await client.query(insert, [owner.id ?? this.newId(), conversationId, next, "owner", owner.text, null, null, owner.at]);
       await client.query(insert, [
-        this.newId(),
+        reply.id ?? this.newId(),
         conversationId,
         next + 1,
         "assistant",

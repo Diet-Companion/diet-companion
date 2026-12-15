@@ -1,6 +1,28 @@
 import type { PlanTx } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
 
+/** The inverse of one write of a reply, as assistant_undo keeps it (ADR-034/C-014). `undid` marks a reply as undone. */
+export type UndoRecord =
+  | { kind: "entry_created"; day: string; entry_id: string }
+  | { kind: "amount_changed"; day: string; entry_id: string; grams: number | null; pieces: number | null }
+  | { kind: "product_created"; product_id: string }
+  | { kind: "undid"; reply_id: string };
+
+/** One stored undo row: the reply it belongs to, its place in the reply, and the record. */
+export interface UndoRow {
+  reply_id: string;
+  seq: number;
+  record: UndoRecord;
+}
+
+/** What readUndo gives back. */
+export interface UndoRead {
+  /** The reversible rows of the asked replies (never `undid` rows), in reply and seq order. */
+  rows: UndoRow[];
+  /** The asked replies that an `undid` row of any reply names: they are undone already. */
+  undone: string[];
+}
+
 /**
  * The one handle of an assistant message (ADR-046/C-015). It carries the plan entry operations and the product
  * operations on the same transaction, so they commit or roll back together.
@@ -22,6 +44,21 @@ export interface MessageHandle {
    * closed (ADR-046/C-016). Throws DuplicateProductError when R-003 would be broken.
    */
   addProduct(product: NewProduct): Promise<Product>;
+  /**
+   * Writes the undo rows of one reply, seq from 1 in the order given, in the same transaction (ADR-034/C-013, C-014).
+   * Call it once per reply. The rows go with the transaction on a rollback.
+   */
+  writeUndo(replyId: string, records: readonly UndoRecord[]): Promise<void>;
+  /**
+   * Reads the undo rows of the given replies and which of them an `undid` row names. It takes the undo lock first and
+   * keeps it until the transaction ends, so two undos never read the same reply as not undone (ADR-034/C-015).
+   */
+  readUndo(replyIds: readonly string[]): Promise<UndoRead>;
+  /**
+   * Soft-deletes a product with the effects of deleteProduct (R-006, ADR-027/C-003). True when it was deleted now;
+   * false when it was already deleted, was replaced by a newer version, or is unknown: it is then left as it is.
+   */
+  softDeleteProduct(id: string, at: Date): Promise<boolean>;
 }
 
 /** Storage seam of the message transaction (ADR-046/C-015, C-017). */
