@@ -266,6 +266,17 @@ function redoLast(ctx: ToolContext, input: unknown): ToolResult {
 }
 
 /**
+ * show_day (REQ-030/AC-001, AC-002, AC-009): no input in this part. A question about how today stands. The tool only
+ * records the request on the message: it opens no write transaction, creates no day record and writes no undo row. The
+ * server writes the figures after the commit (ADR-044/C-002), so what goes back to the model holds no figure to repeat.
+ */
+function showDay(ctx: ToolContext, input: unknown): ToolResult {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  ctx.tx.showsDay = true;
+  return result({ shown: "today_totals", note: "The app shows today's totals under your answer. Nothing was changed." });
+}
+
+/**
  * log_dish: a saved dish by name becomes one product entry per dish line, as the log screen's dish prefill does (R-007,
  * REQ-026/AC-016). A name that matches no dish or more than one saves nothing. Dish names go back inside a data block.
  */
@@ -383,6 +394,7 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "change_entry") return changeEntry(ctx, input);
   if (name === "undo_last") return undoLast(ctx, input);
   if (name === "redo_last") return redoLast(ctx, input);
+  if (name === "show_day") return showDay(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }

@@ -33,5 +33,10 @@
     "name": "redo_last",
     "description": "Redo an undo. This is not supported: it always comes back as the error redo.unsupported and changes nothing. Takes no input.",
     "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
+    "name": "show_day",
+    "description": "Show how today stands against the targets. Reads only and takes no input. The app adds today's totals for calories, protein and fat, each range and the distance to its minimum and maximum to your answer, for an open or a closed day; what comes back to you is only a confirmation with no figures, so give none and work out none. A question never changes anything. An error comes back with its code: tool.input_invalid.",
+    "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
   }
 ]

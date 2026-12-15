@@ -10,7 +10,7 @@ import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction, type UndoneReply } from "./message-transaction.js";
-import { dayTotals, savedEntriesBlock } from "./reply-block.js";
+import { dayTotals, savedEntriesBlock, showDayBlock } from "./reply-block.js";
 import { runTool } from "./tools.js";
 
 /** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
@@ -109,10 +109,11 @@ async function undoLines(deps: PlanRouteDeps, undone: UndoneReply): Promise<stri
 
 /**
  * The reply of a message: the server's lines and day totals first when entries were saved or changed (REQ-026/AC-002,
- * REQ-027/AC-028) or an undo reversed a reply (`lead` and `showBlock`), then the server's plain lines about a closed or
- * later day (REQ-026/AC-012, AC-013, AC-015), then the model's own words, such as a question about an item that was not
- * saved. The entries are committed by now, so a failure to build the block sends the other parts alone. `day` is the day
- * the entries went to.
+ * REQ-027/AC-028) or an undo reversed a reply (`lead` and `showBlock`), then the answer to a question about how today
+ * stands (`askedDay`, REQ-030), read after the commit so it shows the day after any save of the same message, then the
+ * server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then the model's own words, such as
+ * a question about an item that was not saved. The entries are committed by now, so a failure to build a block sends the
+ * other parts alone. `day` is the day the entries went to.
  */
 async function replyText(
   deps: PlanRouteDeps,
@@ -120,6 +121,7 @@ async function replyText(
   shownIds: readonly string[],
   showBlock: boolean,
   lead: readonly string[],
+  askedDay: string | undefined,
   notices: readonly string[],
   modelText: string,
 ): Promise<string> {
@@ -131,13 +133,20 @@ async function replyText(
       // The model's words alone.
     }
   }
+  if (askedDay !== undefined) {
+    try {
+      parts.push((await showDayBlock(deps, askedDay)).trim());
+    } catch {
+      // The model's words alone.
+    }
+  }
   parts.push(...notices, modelText);
   return parts.join("\n\n");
 }
 
 /**
  * The outcome code of a completed reply (IF-001@2.3.0 AssistantOutcome): changed, what an undo did, saved, a refusal of
- * the change or the undo, redo_unsupported, or answered.
+ * the change or the undo, redo_unsupported, or answered. A question about the day changes nothing and is answered.
  */
 function replyOutcome(tx: MessageTransaction): string {
   if (tx.changedId !== undefined) return "changed";
@@ -291,12 +300,14 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       undone?.day !== undefined;
     const screenRef = pointsToLog ? `log:${loggedDay}` : null;
     const lead = undone ? await undoLines(deps, undone) : [];
+    // A question about the day is answered from today's stored data, read now, after the commit (REQ-030).
     const answer = await replyText(
       deps,
       loggedDay,
       changedId !== undefined ? [changedId] : tx.savedIds,
       undoShown,
       lead,
+      tx.showsDay ? today : undefined,
       tx.notices,
       result.text,
     );

@@ -69,6 +69,11 @@ export class MessageTransaction {
   undoRefusal: "nothing_to_undo" | "day_closed" | undefined;
   /** True once the redo tool was called: it always refuses (REQ-027/AC-027). */
   redoRefused = false;
+  /**
+   * True once the show_day tool was called (REQ-030): the Owner asked how today stands. The tool only records the request;
+   * the server writes the figures after the commit. It writes nothing and opens no store handle.
+   */
+  showsDay = false;
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;
