@@ -35,8 +35,10 @@ const findCall = (query: string): FakeConverseReply => ask(use(`f-${query}`, "fi
 const logCall = (entries: object[]): FakeConverseReply => ask(use("l1", "log_entries", { entries }));
 const changeCall = (name: string, grams: number, id = "c1"): FakeConverseReply =>
   ask(use(id, "change_entry", { product_name: name, grams }));
+const undoCall = (): FakeConverseReply => ask(use("u1", "undo_last", {}));
 
-async function setup(script: readonly FakeConverseTurn[]) {
+/** `extra` adds made-up catalog products after the default two, so their ids start at p-3. */
+async function setup(script: readonly FakeConverseTurn[], extra: NewProduct[] = []) {
   let p = 0;
   let e = 0;
   let m = 0;
@@ -52,7 +54,7 @@ async function setup(script: readonly FakeConverseTurn[]) {
   ] as const) {
     await targets.save({ nutrient, minimum, maximum, effective_from: "2026-01-01" });
   }
-  for (const product of CATALOG) await products.add(product);
+  for (const product of [...CATALOG, ...extra]) await products.add(product);
   const fake = createFakeConversation(script);
   const app = buildApp({
     store: products,
@@ -227,5 +229,101 @@ describe("change an amount by talking", () => {
     expect(resultsOf(c, 2)[0]).toMatchObject({ is_error: true });
     expect(resultsOf(c, 2)[0]!.content).toContain("change.one_per_message");
     expect(await amounts(c)).toEqual({ [rice]: 120 });
+  });
+
+  // characterization: the source is ticket #462 (operator decision of 2026-12-15)
+  it("leaves both amounts and answers when the matches are different products", async () => {
+    const c = await setup([changeCall("rice", 120), say("Which one: Cooked rice or Rice cakes?")], [item("Rice cakes", 380, 8, 3)]);
+    const rice = await saveAt(c, berlin(12, 0), "lunch", P.rice, 150);
+    const cakes = await saveAt(c, berlin(19, 0), "dinner", "p-3", 40);
+    c.state.now = berlin(20, 0);
+    const res = await send(c, "change the rice to 120 g");
+    expect(res.json()).toMatchObject({ outcome: "answered", changed_entry_id: null });
+    expect(await amounts(c)).toEqual({ [rice]: 150, [cakes]: 40 });
+    expect(resultsOf(c, 1)[0]).toMatchObject({ is_error: true });
+    expect(resultsOf(c, 1)[0]!.content).toContain("entry.ambiguous");
+  });
+
+  // characterization: the source is ticket #462
+  it("changes the named product on the next message after the question", async () => {
+    const c = await setup(
+      [changeCall("rice", 120, "c1"), say("Which one?"), changeCall("rice cakes", 120, "c2"), say("Changed.")],
+      [item("Rice cakes", 380, 8, 3)],
+    );
+    const rice = await saveAt(c, berlin(12, 0), "lunch", P.rice, 150);
+    const cakes = await saveAt(c, berlin(19, 0), "dinner", "p-3", 40);
+    c.state.now = berlin(20, 0);
+    const first = await send(c, "change the rice to 120 g");
+    expect(first.json()).toMatchObject({ outcome: "answered", changed_entry_id: null });
+    const second = await send(c, "the rice cakes");
+    expect(second.json()).toMatchObject({ outcome: "changed", changed_entry_id: cakes });
+    expect(await amounts(c)).toEqual({ [rice]: 150, [cakes]: 120 });
+  });
+
+  // characterization: the source is ticket #462
+  it("changes the entry named exactly when another product contains the name", async () => {
+    const c = await setup([changeCall("rice", 120), say("Changed.")], [item("Rice", 130, 3, 1), item("Rice cakes", 380, 8, 3)]);
+    const plain = await saveAt(c, berlin(12, 0), "lunch", "p-3", 150);
+    const cakes = await saveAt(c, berlin(19, 0), "dinner", "p-4", 40);
+    c.state.now = berlin(20, 0);
+    const res = await send(c, "change the rice to 120 g");
+    expect(res.json()).toMatchObject({ outcome: "changed", changed_entry_id: plain });
+    expect(await amounts(c)).toEqual({ [plain]: 120, [cakes]: 40 });
+  });
+
+  // characterization: the source is ticket #462
+  it("changes nothing on a second change after the ambiguous refusal", async () => {
+    const c = await setup(
+      [changeCall("rice", 120, "c1"), changeCall("rice cakes", 120, "c2"), say("Which one?")],
+      [item("Rice cakes", 380, 8, 3)],
+    );
+    const rice = await saveAt(c, berlin(12, 0), "lunch", P.rice, 150);
+    const cakes = await saveAt(c, berlin(19, 0), "dinner", "p-3", 40);
+    c.state.now = berlin(20, 0);
+    const res = await send(c, "change the rice to 120 g");
+    expect(res.json()).toMatchObject({ outcome: "answered", changed_entry_id: null });
+    expect(resultsOf(c, 2)[0]).toMatchObject({ is_error: true });
+    expect(resultsOf(c, 2)[0]!.content).toContain("change.one_per_message");
+    expect(await amounts(c)).toEqual({ [rice]: 150, [cakes]: 40 });
+  });
+
+  // characterization: the source is ticket #462
+  it("undoes the reply before the ambiguous refusal", async () => {
+    const c = await setup(
+      [
+        findCall("rice"),
+        logCall([{ meal: "lunch", product_id: P.rice, grams: 150 }]),
+        say("Saved."),
+        changeCall("rice", 120),
+        say("Which one?"),
+        undoCall(),
+        say("Undone."),
+      ],
+      [item("Rice cakes", 380, 8, 3)],
+    );
+    const cakes = await saveAt(c, berlin(11, 0), "dinner", "p-3", 40);
+    c.state.now = berlin(12, 0);
+    const first = await send(c, "Lunch: 150 g cooked rice");
+    const riceId = (first.json() as { saved_entry_ids: string[] }).saved_entry_ids[0]!;
+    expect(await amounts(c)).toEqual({ [riceId]: 150, [cakes]: 40 });
+    const second = await send(c, "change the rice to 120 g");
+    expect(second.json()).toMatchObject({ outcome: "answered", changed_entry_id: null });
+    expect(await amounts(c)).toEqual({ [riceId]: 150, [cakes]: 40 });
+    const third = await send(c, "undo that");
+    expect(third.statusCode).toBe(200);
+    expect(await amounts(c)).toEqual({ [cakes]: 40 });
+  });
+
+  // characterization: the source is ticket #462, with REQ-027/AC-019
+  it("answers day_closed before ambiguous on a closed day", async () => {
+    const c = await setup([changeCall("rice", 120), say("Today is closed.")], [item("Rice cakes", 380, 8, 3)]);
+    const rice = await saveAt(c, berlin(12, 0), "lunch", P.rice, 150);
+    const cakes = await saveAt(c, berlin(19, 0), "dinner", "p-3", 40);
+    c.state.now = berlin(20, 0);
+    expect((await c.app.inject({ method: "POST", url: `/days/${TODAY}/close` })).statusCode).toBe(200);
+    const res = await send(c, "change the rice to 120 g");
+    expect(res.json()).toMatchObject({ outcome: "day_closed", screen_ref: `log:${TODAY}`, changed_entry_id: null });
+    expect(resultsOf(c, 1)[0]!.content).toContain("day.closed");
+    expect(await amounts(c)).toEqual({ [rice]: 150, [cakes]: 40 });
   });
 });

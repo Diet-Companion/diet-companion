@@ -115,10 +115,11 @@ function dayFailure(ctx: ToolContext, error: unknown, day: string): ToolResult |
 const undoTried = (ctx: ToolContext): boolean => ctx.tx.undone !== undefined || ctx.tx.undoRefusal !== undefined;
 
 /**
- * One kind of write per message: a message that changed an entry or undid a reply logs and adds nothing more, and one that
- * logged changes or undoes nothing.
+ * One kind of write per message: a message that changed an entry, was refused for an ambiguous change (ticket #462) or
+ * undid a reply logs and adds nothing more, and one that logged changes or undoes nothing.
  */
-const changeDone = (ctx: ToolContext): boolean => ctx.tx.changedId !== undefined || undoTried(ctx);
+const changeDone = (ctx: ToolContext): boolean =>
+  ctx.tx.changedId !== undefined || ctx.tx.changeAmbiguous || undoTried(ctx);
 
 /** find_products (read only): the names go to the model inside a delimited data block (ADR-044/C-006). */
 async function findProducts(ctx: ToolContext, input: unknown): Promise<ToolResult> {
@@ -173,9 +174,11 @@ async function logEntries(ctx: ToolContext, input: unknown): Promise<ToolResult>
 
 /**
  * change_entry (REQ-027): the new amount of the entry whose product name the Owner gave. The server finds the entry in
- * today's log (the one saved last when several match, REQ-027/AC-029) and changes it through changeEntryWork in the
- * message's one transaction (ADR-044/C-002, ADR-034/C-013). The model never names an entry ID. A closed day answers
- * day.closed also when nothing matches (REQ-027/AC-019, R-013). One change per message, and none after a save.
+ * today's log and changes it through changeEntryWork in the message's one transaction (ADR-044/C-002, ADR-034/C-013).
+ * When the matches are all one product, the one saved last is changed (REQ-027/AC-029). When they are different
+ * products and none is named exactly, nothing is changed and the answer is entry.ambiguous with the product names in a
+ * data block (ticket #462, ADR-044/C-006). The model never names an entry ID. A closed day answers day.closed also when
+ * nothing matches (REQ-027/AC-019, R-013). One change per message, and none after a save.
  */
 async function changeEntry(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!isRecord(input) || Object.keys(input).some((key) => !CHANGE_INPUT_KEYS.includes(key))) {
@@ -193,7 +196,18 @@ async function changeEntry(ctx: ToolContext, input: unknown): Promise<ToolResult
   if (changeDone(ctx) || ctx.tx.savedIds.length > 0) return refusal({ error: "change.one_per_message" });
   try {
     const changed = await ctx.tx.changeEntry(ctx.deps, name, body);
-    if (changed) return result({ changed_entry_id: changed.id });
+    if (changed) {
+      if ("ambiguous" in changed) {
+        ctx.tx.changeAmbiguous = true;
+        // A name cannot close the block: every less-than sign is escaped.
+        const names = JSON.stringify(changed.ambiguous).replaceAll("<", "&lt;");
+        return {
+          content: `${JSON.stringify({ error: "entry.ambiguous" })}<data kind="products">${names}</data>`,
+          isError: true,
+        };
+      }
+      return result({ changed_entry_id: changed.id });
+    }
   } catch (error) {
     if (error instanceof DayClosedError) {
       note(ctx, changeClosedNotice(ctx.tx.day));
@@ -313,7 +327,7 @@ function savedBlock(saved: Product): ToolResult {
  * add_product_from_lookup (ADR-047 option c, ADR-046/C-015 to C-017): the tool takes a name and a shop and no numbers.
  * It looks the product up through CMP-003 and saves nothing unless the name, the shop and calories, protein and fat are
  * known, plausible (R-031) and not a repeat (R-003). It saves in the message's transaction with no confirmation.
- * A message that undid a reply adds nothing (REQ-027).
+ * A message that undid a reply, or whose change was refused as ambiguous (ticket #462), adds nothing (REQ-027).
  */
 async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!isRecord(input) || Object.keys(input).some((key) => !PRODUCT_KEYS.includes(key))) {
@@ -322,7 +336,7 @@ async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<T
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (name === "" || name.length > MAX_LOOKUP_NAME) return refusal({ error: "tool.input_invalid" });
   if (input.shop !== undefined && typeof input.shop !== "string") return refusal({ error: "tool.input_invalid" });
-  if (undoTried(ctx)) return refusal({ error: "change.one_per_message" });
+  if (undoTried(ctx) || ctx.tx.changeAmbiguous) return refusal({ error: "change.one_per_message" });
   const shop = typeof input.shop === "string" ? input.shop.trim() : "";
   if (shop === "") return refusal({ error: "product.shop_missing" });
   if (await ctx.deps.products.findSelectable(name, shop)) return refusal({ error: "product.duplicate_name_shop" });

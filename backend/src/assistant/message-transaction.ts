@@ -28,6 +28,14 @@ export type UndoAnswer =
   | { refusal: "nothing_to_undo" }
   | { refusal: "day_closed"; day: string };
 
+/** A change that matched entries of different products and changed nothing: the matching product names (ticket #462). */
+export interface AmbiguousChange {
+  ambiguous: string[];
+}
+
+/** A product name as compared: outer spaces and letter case do not count. */
+const sameName = (name: string): string => name.trim().toLowerCase();
+
 /**
  * The one transaction of an assistant message (ADR-034/C-013, ADR-046/C-015). It holds the store's handle open from the
  * first write until the final answer: commit() saves everything once, rollback() saves nothing. It opens on the first
@@ -50,6 +58,11 @@ export class MessageTransaction {
   changedId: string | undefined;
   /** Why the change tool changed nothing: no entry matched, or today is closed (REQ-027/AC-015, AC-019). */
   changeRefusal: "no_match" | "day_closed" | undefined;
+  /**
+   * True once the change tool refused because the matches were different products (ticket #462). The reply stays
+   * answered, and this message changes, logs, adds and undoes nothing more.
+   */
+  changeAmbiguous = false;
   /** What this message's undo did (REQ-027). A message undoes one reply at most. */
   undone: UndoneReply | undefined;
   /** Why the undo tool undid nothing: no reply to undo, or the day is closed (REQ-027/AC-017, AC-018). */
@@ -116,22 +129,43 @@ export class MessageTransaction {
 
   /**
    * Changes the amount of today's log entry whose product name contains `name`, ignoring letter case, whether the
-   * assistant or a screen saved it (REQ-027/AC-029). With several matches the one saved last is changed: the latest
-   * creation time, and on a tie the one later in day order (later meal, then higher position). The change goes through
-   * changeEntryWork, the function behind changeLogEntry (ADR-044/C-002). The amount before is kept as the undo record.
-   * Returns undefined when no entry matches.
+   * assistant or a screen saved it (REQ-027/AC-029). The matches' product names are compared, ignoring letter case and
+   * outer spaces (ticket #462). All the same name: the match saved last is changed: the latest creation time, and on a
+   * tie the one later in day order (later meal, then higher position). Different names, and one is exactly `name`: only
+   * the entries of that name count. Different names otherwise: nothing is changed and the matching names come back.
+   * The change goes through changeEntryWork, the function behind changeLogEntry (ADR-044/C-002). The amount before is
+   * kept as the undo record. Returns undefined when no entry matches.
    * Throws DayClosedError (also when nothing would match), OneDayPerMessageError, EntryMissing, EntryRefused or a store error.
    */
-  async changeEntry(deps: PlanRouteDeps, name: string, body: Record<string, unknown>): Promise<StoredEntry | undefined> {
+  async changeEntry(
+    deps: PlanRouteDeps,
+    name: string,
+    body: Record<string, unknown>,
+  ): Promise<StoredEntry | AmbiguousChange | undefined> {
     const { tx } = await this.entryTx(this.day);
     const needle = name.trim().toLowerCase();
     const listed = await tx.listCreated();
     const times = new Map(listed.map((item) => [item.entry.id, item.created_at.getTime()] as const));
-    let winner: StoredEntry | undefined;
+    let matches: Array<{ entry: StoredEntry; product: string }> = [];
     for (const entry of sortEntries(listed.map((item) => item.entry))) {
       if (entry.product_id === null) continue;
       const found = await deps.products.get(entry.product_id);
       if (!found?.product.name.toLowerCase().includes(needle)) continue;
+      matches.push({ entry, product: found.product.name });
+    }
+    if (new Set(matches.map((match) => sameName(match.product))).size > 1) {
+      const exact = matches.filter((match) => sameName(match.product) === needle);
+      if (exact.length === 0) {
+        const names = new Map<string, string>();
+        for (const match of matches) {
+          if (!names.has(sameName(match.product))) names.set(sameName(match.product), match.product.trim());
+        }
+        return { ambiguous: [...names.values()] };
+      }
+      matches = exact;
+    }
+    let winner: StoredEntry | undefined;
+    for (const { entry } of matches) {
       if (!winner || (times.get(entry.id) ?? 0) >= (times.get(winner.id) ?? 0)) winner = entry;
     }
     if (!winner) return undefined;
