@@ -17,7 +17,8 @@
 #          area's code-map entry, runs the Developer headless with no write token, validates and
 #          redaction-checks its JSON (S-SEC-003, S-SEC-004, S-DEV-021) and writes the run record (S-GEN-029).
 #          The model edits a private copy of the checkout, and the harness works out which files changed.
-#          It can't build or run anything.
+#          Its one tool that runs anything starts the area's `work_commands` (.staff/code.yml), each in a
+#          container of its own with no network and no credential (S-DEV-052, S-DEVOPS-069).
 #   work   The work sandbox (S-DEV-042): no secrets and no write token. Applies the proposed files to the
 #          default branch and saves the patch as an artifact before any proposed code runs. Then runs the
 #          code map's sandbox commands on the base and on the change, and saves the test result. A build over
@@ -79,7 +80,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: bdc57189d7a891fd45d8becf451af1c6e5413cdf
+  STAFF_SHA: 2cbaec91d3927ae4c435eea026b18daf188629c6
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -639,17 +640,23 @@ jobs:
             --out-prompt "$WORK/system-prompt.md" \
             --out-schema "$WORK/cli-schema.json"
 
-      # S-DEV-042: the model edits this copy, never the checkout or staff. Their digest is checked after it exits.
-      - name: Make the workspace
+      # S-DEV-042: the model edits this copy, never the checkout or staff. Then, if the area declares `work_commands`,
+      # their dependencies are installed from the base, with no credential in this step (S-DEV-052). If that fails, the
+      # run goes on without the commands and its PR says so. The digest is checked after it exits.
+      - name: Make the workspace and install the commands' dependencies
+        id: workspace
         run: |
           set -euo pipefail
           python staff/harness/workspace.py prepare --product-dir product --input "$WORK/input/input.json" \
             --out "$WORK/workspace"
+          python staff/harness/command_tool.py install --meta "$WORK/out/dev-meta.json" --product-dir product \
+            --workspace "$WORK/workspace" --state "$WORK/commands-state.json" --log "$WORK/commands.jsonl" \
+            --mcp-config "$WORK/mcp.json"
           digest=$(find "$GITHUB_WORKSPACE/staff" "$GITHUB_WORKSPACE/product" "$WORK/input" -type f -print0 \
             | sort -z | xargs -0 sha256sum | sha256sum)
           echo "KEPT_DIGEST=${digest%% *}" >> "$GITHUB_ENV"
 
-      # It reads, searches and edits files, and runs nothing (S-SEC-002, S-SEC-010). --restricted also confines the
+      # It reads, searches and edits files, and runs nothing but the fixed commands (S-SEC-002, S-SEC-010, S-DEV-052). --restricted also confines the
       # file tools to the workspace and the input directory, and ignores repo settings. The step's own Python runs
       # with -I, because the workspace holds files the model wrote.
       - name: Run the Developer (headless, edits only its workspace)
@@ -665,6 +672,9 @@ jobs:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           REPO_PRIVATE: ${{ github.event.repository.private }}
+          COMMANDS: ${{ steps.workspace.outputs.offered }}
+          MCP_TOOL_TIMEOUT: "420000"          # longer than one command's limit (5 minutes)
+          PYTHONDONTWRITEBYTECODE: "1"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           DISABLE_AUTOUPDATER: "1"
         run: |
@@ -683,10 +693,11 @@ jobs:
           # directory, so the job's environment can't reach a span. Live runs only; eval runs never export.
           # S-SEC-012 bounds, checked here and failing closed (tracing stays off if any fails or can't be read):
           # residency `unrestricted` and no production-derived `exports` (human-only config on the base branch),
-          # the repo and its issue tracker public. Case 1 of the secrets bound holds by construction:
-          # this step passes only tools that read, search and edit files, so no traced agent runs code.
+          # the repo and its issue tracker public. Case 1 of the secrets bound holds only while no traced agent
+          # runs code, so a run that has the commands is never traced (S-DEVOPS-069, S-GEN-020 case 2).
           trace_why=""
           if [ "${AGENT_TRACING:-}" != true ]; then trace_why="switch off"
+          elif [ "${COMMANDS:-}" != false ]; then trace_why="the Developer can run commands"
           elif [ -z "${LANGFUSE_PUBLIC_KEY:-}" ] || [ -z "${LANGFUSE_SECRET_KEY:-}" ]; then trace_why="keys not set"
           elif [ "${REPO_PRIVATE:-}" != false ]; then trace_why="repo or tracker not public"
           else
@@ -714,12 +725,19 @@ jobs:
             echo "Agent tracing: off ($trace_why)"
           fi
           unset LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY
+          allowed="Read,Glob,Grep,Edit(/$WORK/workspace/**)"
+          mcp=(--strict-mcp-config)
+          if [ "${COMMANDS:-}" = true ]; then
+            allowed="$allowed,mcp__commands__run_command"
+            mcp+=(--mcp-config "$WORK/mcp.json")
+          fi
           timeout 2640 claude -p \
             --restricted \
             --tools Read,Glob,Grep,Edit,Write \
-            --allowedTools "Read,Glob,Grep,Edit(/$WORK/workspace/**)" \
+            --allowedTools "$allowed" \
             --disallowedTools Bash,NotebookEdit,WebFetch,WebSearch,Agent,Skill,ToolSearch \
             --permission-prompts none \
+            "${mcp[@]}" \
             --append-system-prompt-file "$WORK/system-prompt.md" \
             --json-schema "$(cat "$WORK/cli-schema.json")" \
             --add-dir "$WORK/input" \
@@ -750,6 +768,16 @@ jobs:
               print("::error::claude: " + " ".join(str(env.get("result", "")).split())[:300])
           PY
           fi
+
+      # Counts only, into the harness-made part the later jobs read: the PR says when the commands couldn't run.
+      - name: Count the commands and remove their images
+        if: always() && steps.workspace.outputs.offered == 'true'
+        run: |
+          set -euo pipefail
+          python staff/harness/command_tool.py close --state "$WORK/commands-state.json" --log "$WORK/commands.jsonl" \
+            --out "$WORK/commands.json"
+          jq --slurpfile c "$WORK/commands.json" '.commands = $c[0]' "$WORK/out/dev-meta.json" > "$WORK/dev-meta.new"
+          mv "$WORK/dev-meta.new" "$WORK/out/dev-meta.json"
 
       - name: Validate the output (schema, harness checks, cost)
         run: |
