@@ -28,6 +28,7 @@ ADRs leave open. Where they differ, the accepted ADRs under `architecture/system
 | `npm run typecheck` | `tsc --noEmit` for every package |
 | `npm run build` | Builds every package |
 | `npm test` | Runs every package's Vitest unit tests once and writes one JUnit report to `reports/unit.xml` |
+| `npm run test:file -- <path>` | Runs one unit test file |
 
 `npm test` must exit non-zero when a test fails, and must not need a database, a network or a secret.
 
