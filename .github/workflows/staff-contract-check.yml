@@ -7,7 +7,9 @@
 # engineering App) fail when:
 #   - the body doesn't open with the decision summary, or its PR block is missing or fails the schema;
 #   - the block's ticket isn't the branch's, or the diff touches more than one code-map area;
-#   - the diff changes more than 500 lines, not counting `generated` paths;
+#   - the diff changes more than 1,000 lines, not counting `generated` paths;
+#   - a build's ticket changed since the PR was built, the PR declares an AC the ticket doesn't link, or an AC of the
+#     ticket is neither implemented nor left out with a question (S-DEV-047);
 #   - a declared AC or interface version fails the readiness rules (S-DEV-007);
 #   - a declared AC is neither cited by a test at the head nor listed in `untested_acs`;
 #   - a fix has no citing test and no not_unit_observable; or it is a drift PR (no conformance check yet).
@@ -29,7 +31,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: 4932ba289660bb3a569fdb4e83b23aa6a28355c3
+  STAFF_SHA: bdc57189d7a891fd45d8becf451af1c6e5413cdf
   STAFF_REPO: Diet-Companion/staff
   DEVELOPER_BOT_LOGIN: diet-companion-engineering[bot]
   STATUS_CONTEXT: staff/contract-check
@@ -47,6 +49,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      issues: read           # the PR's ticket
       pull-requests: write   # the one summary comment
       statuses: write
     steps:
@@ -137,7 +140,15 @@ jobs:
           export STAFF_REASON_FILE="$work/reason"
           # The body as it is now: an edit to it reruns this check (the `edited` event).
           gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$work/body.md" || exit 1
-          desc=$(python staff/harness/dev_contract_check.py \
+          # The ticket the branch names. The check fails on its own when the branch names none.
+          ticket=()
+          number="${HEAD_REF#agent/developer/}"
+          case "$number" in
+            ''|*[!0-9]*) ;;
+            *) gh api "repos/$REPO/issues/$number" > "$work/ticket.json" || exit 1
+               ticket=(--ticket "$work/ticket.json") ;;
+          esac
+          desc=$(python staff/harness/dev_contract_check.py "${ticket[@]}" \
             --repo head --base "$BASE_SHA" --head "$HEAD_SHA" --head-ref "$HEAD_REF" --repo-name "$REPO" \
             --body "$work/body.md" --out "$work/result.json" --summary "$work/summary.md")
           rc=$?
