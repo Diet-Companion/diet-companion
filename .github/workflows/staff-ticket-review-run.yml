@@ -27,7 +27,7 @@ on:
 permissions: {}
 
 env:
-  STAFF_SHA: 0000000000000000000000000000000000000000     # pinned staff commit (S-GEN-016)
+  STAFF_SHA: d130b371876598f9c906c83046b9c4ed86622c7e     # pinned staff commit (S-GEN-016)
   STAFF_REPO: Diet-Companion/staff
   RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315     # for the run log only, as in staff-review.yml
   CLAUDE_CODE_VERSION: 2.1.329
