@@ -8,13 +8,20 @@
 #
 # Two-stage split (S-SEC-002):
 #   gate   Switch and actor checks (G6, S-GEN-069, S-BA-034). A denied run posts nothing.
+#   start  The start gate (S-DEV-051), no model: a build starts only when its ticket is ready, approved by an
+#          operator in its present text, and reviewed with no open blocker. A fix-up of an open PR starts only
+#          while the ticket has the text its PR was built from (S-DEV-047). Other work passes straight through.
+#          On a hold nothing else runs; the job summary gives the reason.
+#   waiting  When the ticket isn't ready (S-DEV-007): posts the one comment that names what blocks it.
 #   read   Fetch step and model run (S-DEV-042): bundles the ticket with the readiness result and the
-#          area's code-map entry, runs the Developer headless with read-only tools and no write token,
-#          validates and redaction-checks its JSON (S-SEC-003, S-SEC-004, S-DEV-021) and writes the run
-#          record (S-GEN-029). The model proposes whole files; it can't build or run anything.
+#          area's code-map entry, runs the Developer headless with no write token, validates and
+#          redaction-checks its JSON (S-SEC-003, S-SEC-004, S-DEV-021) and writes the run record (S-GEN-029).
+#          The model edits a private copy of the checkout, and the harness works out which files changed.
+#          It can't build or run anything.
 #   work   The work sandbox (S-DEV-042): no secrets and no write token. Applies the proposed files to the
 #          default branch and saves the patch as an artifact before any proposed code runs. Then runs the
-#          code map's sandbox commands on the base and on the change, and saves the test result.
+#          code map's sandbox commands on the base and on the change, and saves the test result. A build over
+#          the line cap is dropped before that, and its ticket gets a too-big report (S-DEV-047).
 #   publish  Stage 2 only, and only when the sandbox passed. The App token with contents, pull-requests
 #          and issues write. Applies the saved patch (git apply: data, never run) to the base commit the
 #          sandbox tested, pushes it to agent/developer/<issue> without force, and opens or updates the PR.
@@ -23,8 +30,7 @@
 #   write  The staff-engineering App token with issues:write (S-DEV-003, S-GEN-026). It never sees raw
 #          tracker text, the model envelope or proposed code, only the validated JSON and the
 #          shape-checked sandbox result. It renders one comment per draft (S-DEV-022), linking the PR at
-#          stage 2, and requirement-defect items on the requirement's own ticket (S-DEV-008). On a PR
-#          round it also posts a short note on the PR, in fixed text with links only.
+#          stage 2. On a PR round it also posts a short note on the PR, in fixed text with links only.
 #   record The record level (S-DEVOPS-060), only when vars.RECORD_ENABLED is 'true': the write job seals
 #          the final run record at RECORD_STAFF_SHA, and the record job opens it and appends it to
 #          the ledger. A failed seal fails the record job, never the agent's own jobs.
@@ -73,7 +79,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: 7a26ad80d9d441557bfd33ab322ad9bd174a0393
+  STAFF_SHA: bdc57189d7a891fd45d8becf451af1c6e5413cdf
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -290,11 +296,129 @@ jobs:
           echo "round=$round" >> "$GITHUB_OUTPUT"
           echo "allowed=true" >> "$GITHUB_OUTPUT"
 
+  start:
+    needs: gate
+    if: needs.gate.outputs.allowed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read          # the ticket, its comments and label events
+      pull-requests: read   # the ticket's earlier PRs
+    outputs:
+      start: ${{ steps.start.outputs.start }}
+      reasons: ${{ steps.start.outputs.reasons }}
+      ticket_version: ${{ steps.start.outputs.ticket_version }}
+      base_sha: ${{ steps.base.outputs.sha }}
+    steps:
+      # The full history: `go ahead` is compared with the sources of its time.
+      - name: Check out the product at the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      # The run's base commit: the gate, the model and the work sandbox all use this one.
+      - name: Record the base commit
+        id: base
+        run: echo "sha=$(git -C product rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check out staff at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.STAFF_REPO }}
+          ref: ${{ env.STAFF_SHA }}
+          path: staff
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install harness dependencies (exact versions, S-SEC-009)
+        run: python -m pip install --no-deps --only-binary ':all:' -r staff/harness/requirements.txt
+      - name: Start gate (S-DEV-051)
+        id: start
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ needs.gate.outputs.issue }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/start"
+          python staff/harness/start_gate.py --repo "$REPO" --issue "$ISSUE" --product-dir product \
+            --operators staff/governance/operators.yml --identities staff/governance/identities.yml \
+            --areas product/.staff/areas.yml --stages product/.staff/stages.yml \
+            --code-map-schema staff/plugins/staff-engineering/schemas/code-map.schema.json \
+            --out "$RUNNER_TEMP/start/start.json" --comment-out "$RUNNER_TEMP/start/waiting.md"
+      - name: Say why the Developer didn't start
+        if: steps.start.outputs.start != 'true'
+        env:
+          ISSUE: ${{ needs.gate.outputs.issue }}
+          REASONS: ${{ steps.start.outputs.reasons }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The Developer didn't start on #$ISSUE:"
+            echo
+            for reason in ${REASONS//,/ }; do case "$reason" in
+              taken) echo "- its PR has already been merged. New work needs a new ticket." ;;
+              not_ready) echo "- a requirement, design or interface it needs is not ready. The comment on the ticket names them." ;;
+              list_mode) echo "- its area uses approved ticket lists, which the start gate does not read yet." ;;
+              not_approved) echo "- no operator has applied dev:implement to it." ;;
+              edited_after_approval) echo "- its title or text changed after dev:implement was applied. Remove the label and apply it again." ;;
+              no_review) echo "- it has no review of its present text and sources. Run staff-ticket-review for it." ;;
+              open_blocker) echo "- its latest review has a blocker that is still open." ;;
+              ticket_changed) echo "- its text changed after its PR was built. Restore the text, or close the PR and approve the new version." ;;
+              *) echo "- the start gate could not read something it needs. Run it again." ;;
+            esac; done
+            echo
+            echo "Once that is solved, comment /developer on the ticket. An operator's line \"go ahead\" on the ticket releases a missing review or an open blocker, and nothing else."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::The Developer didn't start: $REASONS"
+      - name: Keep the waiting comment
+        if: contains(steps.start.outputs.reasons, 'not_ready')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: developer-waiting-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/start/waiting.md
+          retention-days: 7
+          if-no-files-found: error
+
+  waiting:
+    needs: [gate, start]
+    if: contains(needs.start.outputs.reasons, 'not_ready')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Download the waiting comment
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: developer-waiting-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/start
+      - name: Mint the engineering App token (issues write, this repo only)
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.ENGINEERING_APP_ID }}
+          private-key: ${{ secrets.ENGINEERING_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+      - name: Post it (harness text, no model)
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ needs.gate.outputs.issue }}
+        run: |
+          set -euo pipefail
+          case "$ISSUE" in ''|*[!0-9]*) echo "::error::bad issue"; exit 1 ;; esac
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" -F "body=@$RUNNER_TEMP/start/waiting.md" --jq .html_url
+
   read:
     # S-SEC-012 / S-SEC-006: the trace store's keys are environment secrets, reachable from main only.
     environment: agent-tracing
-    needs: gate
-    if: needs.gate.outputs.allowed == 'true'
+    needs: [gate, start]
+    if: needs.start.outputs.start == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50      # the S-DEV-033 cap is 45 minutes of model time
     permissions:
@@ -316,11 +440,11 @@ jobs:
           echo "WORK=$work" >> "$GITHUB_ENV"
           echo "STAFF_REASON_FILE=$work/reason" >> "$GITHUB_ENV"
 
-      # The default branch only. Never a PR or head ref.
-      - name: Check out the product at the default branch
+      # The default branch's commit that the start gate read. Never a PR or head ref.
+      - name: Check out the product at the run's base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ needs.start.outputs.base_sha }}
           path: product
           persist-credentials: false   # keeps the token out of .git/config, which the Developer can read
 
@@ -404,6 +528,8 @@ jobs:
       # The fetch step's harness half (S-DEV-042): readiness (S-DEV-007) and the code-map entry (S-DEV-004),
       # from the default branch. dev-meta.json is the harness-made part the later jobs may read.
       - name: Bundle readiness and the code-map entry
+        env:
+          CHECKED_VERSION: ${{ needs.start.outputs.ticket_version }}
         run: |
           python staff/harness/dev_bundle.py \
             --input "$WORK/input/input.json" \
@@ -411,6 +537,11 @@ jobs:
             --areas product/.staff/areas.yml \
             --code-map-schema staff/plugins/staff-engineering/schemas/code-map.schema.json \
             --meta-out "$WORK/out/dev-meta.json"
+          # The model sees exactly the text the start gate checked (S-DEV-051).
+          if [ -n "$CHECKED_VERSION" ] && [ "$(jq -r '.ticket_version' "$WORK/out/dev-meta.json")" != "$CHECKED_VERSION" ]; then
+            echo input_invalid > "$STAFF_REASON_FILE"
+            echo "::error::the ticket changed after the start gate read it"; exit 1
+          fi
 
       # S-DEV-006: when the ticket has an open agent PR, every round sees its operator reviews and comments
       # and, on a check round, the failed jobs' log tails (untrusted data, S-SEC-001). On a review or check
@@ -508,11 +639,22 @@ jobs:
             --out-prompt "$WORK/system-prompt.md" \
             --out-schema "$WORK/cli-schema.json"
 
-      # Read-only tools only (S-SEC-002, S-SEC-010). --restricted also confines the file tools to
-      # the product checkout and the input directory, and ignores repo settings.
-      - name: Run the Developer (headless, read-only)
+      # S-DEV-042: the model edits this copy, never the checkout or staff. Their digest is checked after it exits.
+      - name: Make the workspace
+        run: |
+          set -euo pipefail
+          python staff/harness/workspace.py prepare --product-dir product --input "$WORK/input/input.json" \
+            --out "$WORK/workspace"
+          digest=$(find "$GITHUB_WORKSPACE/staff" "$GITHUB_WORKSPACE/product" "$WORK/input" -type f -print0 \
+            | sort -z | xargs -0 sha256sum | sha256sum)
+          echo "KEPT_DIGEST=${digest%% *}" >> "$GITHUB_ENV"
+
+      # It reads, searches and edits files, and runs nothing (S-SEC-002, S-SEC-010). --restricted also confines the
+      # file tools to the workspace and the input directory, and ignores repo settings. The step's own Python runs
+      # with -I, because the workspace holds files the model wrote.
+      - name: Run the Developer (headless, edits only its workspace)
         timeout-minutes: 45
-        working-directory: product
+        working-directory: ${{ runner.temp }}/developer/workspace
         env:
           # The operator's Claude subscription, from `claude setup-token`. No ANTHROPIC_API_KEY is
           # passed: it would take precedence and bill the Console account instead.
@@ -542,14 +684,13 @@ jobs:
           # S-SEC-012 bounds, checked here and failing closed (tracing stays off if any fails or can't be read):
           # residency `unrestricted` and no production-derived `exports` (human-only config on the base branch),
           # the repo and its issue tracker public. Case 1 of the secrets bound holds by construction:
-          # prepare_agent.py refuses an agent whose tools aren't a subset of Read, Glob, Grep, and this step
-          # passes only those, so no traced agent runs code.
+          # this step passes only tools that read, search and edit files, so no traced agent runs code.
           trace_why=""
           if [ "${AGENT_TRACING:-}" != true ]; then trace_why="switch off"
           elif [ -z "${LANGFUSE_PUBLIC_KEY:-}" ] || [ -z "${LANGFUSE_SECRET_KEY:-}" ]; then trace_why="keys not set"
           elif [ "${REPO_PRIVATE:-}" != false ]; then trace_why="repo or tracker not public"
           else
-            trace_why="$(python - <<'PY' 2>/dev/null || echo "product config unreadable"
+            trace_why="$(cd "$GITHUB_WORKSPACE/product" && python -I - <<'PY' 2>/dev/null || echo "product config unreadable"
           import os, yaml
           p = yaml.safe_load(open(".staff/product.yml")) or {}
           d = yaml.safe_load(open(".staff/delivery.yml")) or {} if os.path.exists(".staff/delivery.yml") else {}
@@ -575,9 +716,9 @@ jobs:
           unset LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY
           timeout 2640 claude -p \
             --restricted \
-            --tools Read,Glob,Grep \
-            --allowedTools Read,Glob,Grep \
-            --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Skill,ToolSearch \
+            --tools Read,Glob,Grep,Edit,Write \
+            --allowedTools "Read,Glob,Grep,Edit(/$WORK/workspace/**)" \
+            --disallowedTools Bash,NotebookEdit,WebFetch,WebSearch,Agent,Skill,ToolSearch \
             --permission-prompts none \
             --append-system-prompt-file "$WORK/system-prompt.md" \
             --json-schema "$(cat "$WORK/cli-schema.json")" \
@@ -602,7 +743,7 @@ jobs:
           # A run that cost nothing never produced model text, so its result is a CLI or API error
           # message (bad token, unknown model, usage limit). Print only that case, truncated.
           if [ "$rc" -ne 0 ]; then
-            python - "$WORK/envelope.json" <<'PY' || true
+            python -I - "$WORK/envelope.json" <<'PY' || true
           import json, sys
           env = json.load(open(sys.argv[1]))
           if env.get("is_error") and not env.get("total_cost_usd"):
@@ -612,25 +753,22 @@ jobs:
 
       - name: Validate the output (schema, harness checks, cost)
         run: |
+          set -euo pipefail
+          digest=$(find "$GITHUB_WORKSPACE/staff" "$GITHUB_WORKSPACE/product" "$WORK/input" -type f -print0 \
+            | sort -z | xargs -0 sha256sum | sha256sum)
+          [ "${digest%% *}" = "$KEPT_DIGEST" ] || { echo path_out_of_scope > "$STAFF_REASON_FILE"
+            echo "::error::a file outside the workspace changed during the model run"; exit 1; }
           python staff/harness/validate_output.py --agent developer \
             --envelope "$WORK/envelope.json" \
             --schema staff/plugins/staff-engineering/schemas/developer-output.schema.json \
             --input "$WORK/input/input.json" \
-            --product-dir product \
+            --product-dir product --workspace "$WORK/workspace" \
             --max-run-usd "$MAX_RUN_USD" \
             --out "$WORK/out/validated.json" \
             --result "$WORK/validation.json"
 
       - name: Redaction check (fail closed, S-SEC-004)
         run: python staff/harness/redact_check.py --in "$WORK/out/validated.json"
-
-      # The write stage has no product checkout, so the read stage maps each REQ to its intake ticket.
-      - name: Map requirements to their tickets (for defect items, S-DEV-008)
-        env:
-          REPO: ${{ github.repository }}
-        run: |
-          python staff/harness/render_architect.py tickets \
-            --product-dir product --repo "$REPO" --out "$WORK/out/req-tickets.json"
 
       - name: Write the run record (S-GEN-029)
         if: always()
@@ -694,7 +832,7 @@ jobs:
   # The work sandbox (S-DEV-042). No secrets, no write token, no model. Every command comes from
   # .staff/code.yml on the default branch. The patch is uploaded before any proposed code runs.
   work:
-    needs: [gate, read]
+    needs: [gate, start, read]
     if: needs.read.outputs.ok == 'true' && needs.read.outputs.proposed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -702,6 +840,7 @@ jobs:
       contents: read
     outputs:
       base_sha: ${{ steps.base.outputs.sha }}
+      dropped: ${{ steps.size.outputs.dropped || 'false' }}
     steps:
       - name: Prepare work directories
         run: |
@@ -711,10 +850,10 @@ jobs:
           echo "WORK=$work" >> "$GITHUB_ENV"
           echo "STAFF_REASON_FILE=$work/sandbox-reason" >> "$GITHUB_ENV"
 
-      - name: Check out the product at the default branch (the base)
+      - name: Check out the product at the run's base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ needs.start.outputs.base_sha }}
           path: base
           persist-credentials: false
 
@@ -771,15 +910,24 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      # A build over the line cap is dropped (S-DEV-047): not tested, not pushed. The write job reports it.
+      - name: Drop a build over the line cap
+        id: size
+        run: |
+          python staff/harness/size_over.py --validated "$WORK/run/validated.json" \
+            --meta "$WORK/run/dev-meta.json" --applied "$WORK/sandbox/applied.json" \
+            --record "$WORK/run/run-record.json"
+
       # Runs proposed code. Its result is advisory: the write stage shape-checks it (S-DEV-042).
       - name: Build and test the base and the change
+        if: steps.size.outputs.dropped != 'true'
         timeout-minutes: 30
         run: |
           python staff/harness/work_sandbox.py test --input "$WORK/run/dev-meta.json" \
             --base base --head head --out-dir "$WORK/sandbox/logs" --out "$WORK/sandbox/sandbox.json"
 
       - name: Upload the test result and logs
-        if: always()
+        if: always() && steps.size.outputs.dropped != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: developer-sandbox-${{ github.run_id }}-${{ github.run_attempt }}
@@ -793,7 +941,7 @@ jobs:
   # No proposed code runs here: the patch is applied as data, and only harness scripts run.
   publish:
     needs: [gate, read, work]
-    if: needs.read.outputs.stage == '2' && needs.work.result == 'success'
+    if: needs.read.outputs.stage == '2' && needs.work.result == 'success' && needs.work.outputs.dropped != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -953,8 +1101,8 @@ jobs:
           echo "PR #$number: ${labels[*]}"
 
   write:
-    needs: [gate, read, work, publish]
-    if: always() && needs.gate.outputs.allowed == 'true'
+    needs: [gate, start, read, work, publish]
+    if: always() && needs.start.outputs.start == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1020,12 +1168,19 @@ jobs:
           path: ${{ runner.temp }}/developer/patch
 
       - name: Download the sandbox result
-        if: needs.work.result != 'skipped'
+        if: needs.work.result != 'skipped' && needs.work.outputs.dropped != 'true'
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: developer-sandbox-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/developer/sandbox
+
+      # The same step as in the work job, on this job's own copies: the comment and the run record say what it did.
+      - name: Drop a build over the line cap (S-DEV-047)
+        if: needs.work.outputs.dropped == 'true'
+        run: |
+          python3 staff/harness/size_over.py --validated "$WORK/validated.json" --meta "$WORK/dev-meta.json" \
+            --applied "$WORK/patch/applied.json" --record "$WORK/run-record.json"
 
       - name: Render and post the comments (deterministic, no model)
         env:
@@ -1039,7 +1194,6 @@ jobs:
           rendered=false
           if [ "$OK" = true ] && [ -s "$WORK/validated.json" ]; then
             extra=()
-            [ -s "$WORK/req-tickets.json" ] && extra+=(--req-tickets "$WORK/req-tickets.json")
             [ -s "$WORK/patch/applied.json" ] && extra+=(--applied "$WORK/patch/applied.json"
                                                          --patch-artifact "developer-patch-$RUN_ID")
             [ -s "$WORK/sandbox/sandbox.json" ] && extra+=(--sandbox "$WORK/sandbox/sandbox.json")
@@ -1057,8 +1211,8 @@ jobs:
           fi
           urls=()
           for f in "$WORK"/comments/*.md; do
-            # Each file goes to the ticket render_developer.py routed it to: a REQ's intake ticket for a
-            # defect item, else this ticket. Only issue numbers, never model text.
+            # Each file goes to the ticket render_developer.py routed it to, or to this one. Only issue numbers,
+            # never model text.
             target=$(jq -r --arg f "$(basename "$f")" '.[$f] // empty' "$WORK/comments/routing.json" 2>/dev/null || true)
             case "$target" in ''|null) target="$ISSUE" ;; *[!0-9]*) echo "::error::bad route"; exit 1 ;; esac
             url=$(gh api -X POST "repos/$REPO/issues/$target/comments" -F "body=@$f" --jq .html_url)
@@ -1106,7 +1260,6 @@ jobs:
           path: |
             ${{ runner.temp }}/developer/run-record.json
             ${{ runner.temp }}/developer/validated.json
-            ${{ runner.temp }}/developer/req-tickets.json
             ${{ runner.temp }}/developer/dev-meta.json
           retention-days: 90
           overwrite: true
