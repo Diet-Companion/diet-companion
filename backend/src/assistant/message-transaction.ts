@@ -8,6 +8,12 @@ class RolledBack extends Error {}
 /** A message names a second day for its entries: one message logs to one day (ADR-046/C-015). */
 export class OneDayPerMessageError extends Error {}
 
+/** One day a question asked about (REQ-030): the date the server worked out, and whether the entries are asked for. */
+export interface ShownDay {
+  day: string;
+  entries: boolean;
+}
+
 /** What an undo did (REQ-027, ADR-034/C-015). */
 export interface UndoneReply {
   outcome: "removed" | "removed_some_gone" | "already_gone" | "changed";
@@ -70,10 +76,10 @@ export class MessageTransaction {
   /** True once the redo tool was called: it always refuses (REQ-027/AC-027). */
   redoRefused = false;
   /**
-   * True once the show_day tool was called (REQ-030): the Owner asked how today stands. The tool only records the request;
-   * the server writes the figures after the commit. It writes nothing and opens no store handle.
+   * The days the show_day tool was asked about (REQ-030), each once, in the order asked. The tool only records the
+   * request; the server writes the lines after the commit. It writes nothing and opens no store handle.
    */
-  showsDay = false;
+  readonly shownDays: ShownDay[] = [];
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;

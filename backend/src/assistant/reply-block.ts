@@ -12,6 +12,14 @@ const MEAL_NAMES: Record<Meal, string> = {
 
 const NUTRIENT_NAMES: Record<NutrientResult["nutrient"], string> = { calories: "Calories", protein: "Protein", fat: "Fat" };
 
+/** The weekday names, Sunday first as Date.getUTCDay counts them (REQ-030/AC-004, A-101). */
+export const WEEKDAYS: readonly string[] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** The weekday name of a calendar date, worked out by the server. */
+export function weekdayName(day: string): string {
+  return WEEKDAYS[new Date(`${day}T00:00:00.000Z`).getUTCDay()] ?? "";
+}
+
 /** The amount as the Owner gave it: grams, or pieces with the weight the piece weight gives (REQ-026/AC-001, R-003). */
 function amountText(entry: StoredEntry, weight: number): string {
   if (entry.pieces !== null) return `${entry.pieces} ${entry.pieces === 1 ? "piece" : "pieces"} (${weight} g)`;
@@ -79,10 +87,18 @@ export async function dayTotals(deps: PlanRouteDeps, day: string): Promise<DayRe
 }
 
 /**
- * The server's answer to "how does the day stand" (REQ-030/AC-001, AC-002, AC-009): the figures come from the one totals
- * function, so a closed day shows the ranges stored when it was closed (R-013). Read only; written after the commit.
+ * The server's answer to a question about a day (REQ-030/AC-001, AC-002, AC-004, AC-005, AC-006, AC-009): the figures come
+ * from the one totals function, so a closed day shows the ranges stored when it was closed (R-013). Read only; written
+ * after the commit. With `withEntries` it lists the day's entries by meal in day order, then the totals; a day with no
+ * entries gets one line and no totals (A-101).
  */
-export async function showDayBlock(deps: PlanRouteDeps, day: string): Promise<string> {
-  const result = await dayTotals(deps, day);
-  return [`How ${day} stands against the targets:`, ...result.nutrients.map(distanceLine)].join("\n");
+export async function showDayBlock(deps: PlanRouteDeps, day: string, withEntries = false): Promise<string> {
+  const log = await deps.plans.read(day, "log");
+  const result = (await buildSheetParts(deps, day, log.entries, log.closed)).result;
+  if (!withEntries) return [`How ${day} stands against the targets:`, ...result.nutrients.map(distanceLine)].join("\n");
+  const title = `${weekdayName(day)} ${day}`;
+  if (log.entries.length === 0) return `Nothing is logged for ${title}.`;
+  const lines: string[] = [];
+  for (const entry of log.entries) lines.push(await entryLine(deps, entry));
+  return [`${title}:`, ...lines, "", `Totals for ${day} against the targets:`, ...result.nutrients.map(distanceLine)].join("\n");
 }
