@@ -113,7 +113,7 @@ jobs:
     services:
       postgres:
         # postgres:17-alpine, pinned by digest (S-SEC-009).
-        image: postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        image: mirror.gcr.io/library/postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
         env:
           POSTGRES_USER: ci
           POSTGRES_PASSWORD: ci-only-throwaway   # a disposable service container, not a secret
