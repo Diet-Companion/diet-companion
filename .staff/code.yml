@@ -69,3 +69,12 @@ areas:
       # runs them; the stage-1 work sandbox doesn't yet.
       integration_test: npm run test:integration
       integration_report: reports/integration.xml
+    # The commands the Developer may run while it works (S-DEV-052), each in a container of its own with no network.
+    work_commands:
+      image: node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070   # node:22
+      mirror: registry.npmjs.org
+      install: [npm, ci, --no-audit, --no-fund]
+      type_check: [npm, run, typecheck]
+      build: [npm, run, build]
+      unit_tests: [npm, test]
+      one_test_file: [npm, run, "test:file", --, "{file}"]
