@@ -16,8 +16,10 @@ ADRs leave open. Where they differ, the accepted ADRs under `architecture/system
   Only `backend/` imports it. It never imports `backend/` or `client/`.
 - **Database:** PostgreSQL. The schema changes only through ordered, forward-only SQL files in
   `backend/migrations/`, named `NNN_<what>.sql`. Queries go through a typed query layer, with no ORM.
-- **IF-001** is spec-first: `architecture/system/interfaces/IF-001/openapi.json` is the source of
-  truth. Request and response types and validators follow it exactly.
+- **IF-001** is spec-first: the contract is the source of truth, and request and response types and
+  validators follow it exactly. `architecture/system/interfaces/IF-001.md` lists its versions and
+  their files. Use the version your ticket names, or else the newest one marked `approved`.
+  `openapi.json` is version 1.0.0, not the current one.
 
 ## Root scripts (the work sandbox runs these, `.staff/code.yml`)
 
