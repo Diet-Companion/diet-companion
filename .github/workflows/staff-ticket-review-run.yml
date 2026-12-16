@@ -27,7 +27,7 @@ on:
 permissions: {}
 
 env:
-  STAFF_SHA: d130b371876598f9c906c83046b9c4ed86622c7e     # pinned staff commit (S-GEN-016)
+  STAFF_SHA: 4101b888c65b4b7198fd01f53c9abde4a61869b1     # pinned staff commit (S-GEN-016)
   STAFF_REPO: Diet-Companion/staff
   RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315     # for the run log only, as in staff-review.yml
   CLAUDE_CODE_VERSION: 2.1.329
@@ -121,8 +121,7 @@ jobs:
       - name: Build the model's container image
         if: steps.input.outputs.skip != 'true'
         run: |
-          docker build -q --build-arg "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" \
-            -t staff-model:run staff/harness/containers/model
+          python staff/harness/build_model_image.py --claude-code-version "$CLAUDE_CODE_VERSION" --tag staff-model:run
 
       # The container gets the model's key and copies of the files, and nothing else of this job (S-DEVOPS-023).
       - name: Run the reviewer (locked-down container, read-only tools)
