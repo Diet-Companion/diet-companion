@@ -80,7 +80,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: 2cbaec91d3927ae4c435eea026b18daf188629c6
+  STAFF_SHA: 4101b888c65b4b7198fd01f53c9abde4a61869b1
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -363,9 +363,12 @@ jobs:
             for reason in ${REASONS//,/ }; do case "$reason" in
               taken) echo "- its PR has already been merged. New work needs a new ticket." ;;
               not_ready) echo "- a requirement, design or interface it needs is not ready. The comment on the ticket names them." ;;
-              list_mode) echo "- its area uses approved ticket lists, which the start gate does not read yet." ;;
-              not_approved) echo "- no operator has applied dev:implement to it." ;;
-              edited_after_approval) echo "- its title or text changed after dev:implement was applied. Remove the label and apply it again." ;;
+              not_listed) echo "- its area uses approved ticket lists, and the approved list of its feature does not name it." ;;
+              not_approved) echo "- no operator has approved it: with dev:implement, or where its area uses ticket lists, with the list's verdict line on the feature's ticket." ;;
+              list_edited) echo "- the comment with its approved list was edited. Run the ticket writer again and approve the new list." ;;
+              edited_after_approval) echo "- its title or text changed after the approval. Remove dev:implement and apply it again, or for a ticket of a list, run the ticket writer again and approve the new list." ;;
+              approval_lapsed) echo "- its area switched to or from ticket lists after the approval. Approve it again." ;;
+              not_in_order) echo "- a ticket it comes after has not been merged yet." ;;
               no_review) echo "- it has no review of its present text and sources. Run staff-ticket-review for it." ;;
               open_blocker) echo "- its latest review has a blocker that is still open." ;;
               ticket_changed) echo "- its text changed after its PR was built. Restore the text, or close the PR and approve the new version." ;;
@@ -497,7 +500,7 @@ jobs:
           fi
           python staff/harness/build_input.py \
             --event "$event" \
-            --operators staff/governance/operators.yml \
+            --operators staff/governance/operators.yml --identities staff/governance/identities.yml \
             --areas product/.staff/areas.yml \
             --agent developer --bot-login "$DEVELOPER_BOT_LOGIN" \
             --run-id "$RUN_ID" \
