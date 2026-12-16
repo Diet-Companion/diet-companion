@@ -1,0 +1,111 @@
+# Staff shared reviewer, reviewer/ticket: checks one build ticket before the Developer starts (S-GEN-085, S-BA-065).
+# Advisory: it posts one comment on the ticket and sets no label. Nothing waits for it yet.
+#
+# HUMAN-AUTHORED. Only the human edits and merges this file (S-GEN-025, G2). Agents never change workflows.
+#
+# An operator starts it by hand with the ticket's number (S-DEVOPS-070, step 1). It ends at once, without a model run,
+# when a review of this version and its sources already counts.
+#
+# A try that ends without a review that counts is repeated once, as a run of its own (S-DEVOPS-067). After that, an
+# operator can start it again. The last job does nothing: its name is the record of what happened, for base code to read.
+name: staff-ticket-review
+run-name: "ticket review #${{ inputs.ticket }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: The build ticket's number
+        required: true
+        type: string
+
+permissions: {}
+
+# One review per ticket at a time, queued, never cancelled.
+concurrency:
+  group: staff-ticket-review-${{ inputs.ticket }}
+  cancel-in-progress: false
+
+env:
+  STAFF_SHA: d130b371876598f9c906c83046b9c4ed86622c7e     # the same pin as in staff-ticket-review-run.yml
+  STAFF_REPO: Diet-Companion/staff
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - name: Check out staff governance at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.STAFF_REPO }}
+          ref: ${{ env.STAFF_SHA }}
+          path: staff
+          persist-credentials: false
+          sparse-checkout: |
+            governance
+            harness
+      - name: Gate (default branch, switch, operator, open ticket)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TICKET: ${{ inputs.ticket }}
+          AGENTS_ENABLED: ${{ vars.AGENTS_ENABLED }}
+          ACTOR: ${{ github.triggering_actor }}
+          REF: ${{ github.ref }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          deny() { echo "::error::Gate denied: $1. Nothing is posted."; exit 1; }
+          [ "$REF" = "$DEFAULT_REF" ] || deny "it only runs from the default branch"
+          [ "$AGENTS_ENABLED" = "true" ] || deny "AGENTS_ENABLED is not 'true' (S-GEN-069)"
+          [[ "$TICKET" =~ ^[1-9][0-9]{0,8}$ ]] || deny "the ticket is not a number"
+          python3 staff/harness/contract.py is-operator \
+            --operators staff/governance/operators.yml --login "$ACTOR" \
+            || deny "the person who started it is not in staff governance/operators.yml (S-DEVOPS-067)"
+          gh api "repos/$REPO/issues/$TICKET" --jq 'select(.pull_request == null and .state == "open") | .number' \
+            | grep -qx "$TICKET" || deny "there is no open ticket with that number"
+
+  first:
+    needs: gate
+    uses: ./.github/workflows/staff-ticket-review-run.yml
+    permissions:
+      contents: read
+      issues: read
+    with:
+      ticket: ${{ inputs.ticket }}
+      try: 1
+    secrets: inherit
+
+  second:
+    needs: first
+    # The one retry: the first try ran, or tried to, and left no review that counts.
+    if: ${{ !cancelled() && needs.first.result != 'skipped' && needs.first.outputs.skip != 'true' && needs.first.outputs.counts != 'true' }}
+    uses: ./.github/workflows/staff-ticket-review-run.yml
+    permissions:
+      contents: read
+      issues: read
+    with:
+      ticket: ${{ inputs.ticket }}
+      try: 2
+    secrets: inherit
+
+  # The outcome job (S-DEVOPS-067). Fixed words and IDs only, no text.
+  outcome:
+    needs: [first, second]
+    if: always() && needs.first.result != 'skipped'
+    name: >-
+      outcome / ticket-review / ${{ inputs.ticket }} / ${{ needs.first.outputs.version || needs.second.outputs.version || 'unknown' }} /
+      ${{ needs.first.outputs.skip == 'true' && 'already-counted'
+      || (needs.first.outputs.counts == 'true' || needs.second.outputs.counts == 'true') && 'counted'
+      || (needs.second.outputs.infra || needs.first.outputs.infra) == 'true' && 'failed-infra' || 'failed' }} /
+      model-${{ (needs.first.outputs.model_started == 'true' || needs.second.outputs.model_started == 'true') && 'started' || 'not-started' }} /
+      ${{ needs.second.outputs.reason || needs.first.outputs.reason || 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: echo "The result is in this job's name."
