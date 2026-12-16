@@ -24,8 +24,13 @@ const item = (name: string, calories: number, protein: number, fat: number): New
   source: "manual",
 });
 // Made up, per 100 g. The ids follow this order.
-const CATALOG: NewProduct[] = [item("Protein bar", 400, 30, 10), item("Tofu block", 100, 28, 5)];
-const P = { bar: "p-1", tofu: "p-2" };
+const CATALOG: NewProduct[] = [
+  item("Protein bar", 400, 30, 10),
+  item("Tofu block", 100, 28, 5),
+  item("Cooked rice", 130, 4, 2),
+  item("Chicken breast", 160, 30, 5),
+];
+const P = { bar: "p-1", tofu: "p-2", rice: "p-3", chicken: "p-4" };
 
 const use = (id: string, name: string, input: unknown): Record<string, unknown> => ({ type: "tool_use", id, name, input });
 const say = (text: string): FakeConverseReply => ({ content: [{ type: "text", text }], stopReason: "end_turn" });
@@ -44,7 +49,14 @@ const MAXIMUM = [
   { meal: "lunch", product_id: P.tofu, grams: 250 },
 ];
 
-async function setup(script: readonly FakeConverseTurn[]) {
+interface SetupOptions {
+  /** The moment of receipt. Default: noon on 2026-12-10. */
+  at?: Date;
+  /** Leave the fat range unset. */
+  skipFat?: boolean;
+}
+
+async function setup(script: readonly FakeConverseTurn[], options: SetupOptions = {}) {
   let p = 0;
   let e = 0;
   let m = 0;
@@ -57,6 +69,7 @@ async function setup(script: readonly FakeConverseTurn[]) {
     ["protein", 90, 130],
     ["fat", 50, 80],
   ] as const) {
+    if (options.skipFat && nutrient === "fat") continue;
     await targets.save({ nutrient, minimum, maximum, effective_from: "2026-01-01" });
   }
   for (const product of CATALOG) await products.add(product);
@@ -68,7 +81,7 @@ async function setup(script: readonly FakeConverseTurn[]) {
     targetStore: targets,
     dishStore: new InMemoryDishStore(() => `d-${++d}`),
     isOwner: () => true,
-    clock: () => NOON,
+    clock: () => options.at ?? NOON,
     timeZone: ZONE,
     conversationProvider: fake,
     conversationStore: new InMemoryConversationStore(() => `m-${++m}`),
@@ -192,5 +205,217 @@ describe("ask how today stands", () => {
     const res = await send(c, "undo that");
     expect(res).toMatchObject({ outcome: "removed", removed_entry_ids: first.saved_entry_ids });
     expect((await dayOf(c)).entries).toEqual([]);
+  });
+});
+
+const FRIDAY = "2026-12-11";
+const TUESDAY = "2026-12-08";
+const WEDNESDAY = "2026-12-09";
+/** Today is Friday 2026-12-11: noon in Berlin (UTC+1). */
+const ON_FRIDAY: SetupOptions = { at: new Date(Date.UTC(2026, 11, 11, 11, 0)) };
+/** Lunch on Tuesday 2026-12-08 (made up): 150 g of rice and 180 g of chicken. */
+const TUESDAY_LUNCH = [
+  { meal: "lunch", product_id: P.rice, grams: 150 },
+  { meal: "lunch", product_id: P.chicken, grams: 180 },
+];
+/** What the server writes for that lunch: the day, each entry line, then the totals against the ranges. */
+const TUESDAY_LINES = [
+  `Tuesday ${TUESDAY}`,
+  "Lunch: Cooked rice, 150 g, 195 kcal, 6 g protein, 3 g fat",
+  "Lunch: Chicken breast, 180 g, 288 kcal, 54 g protein, 9 g fat",
+  "Calories: 483 kcal, target 1800 to 2200 kcal, 1317 kcal to the minimum, 1717 kcal to the maximum",
+  "Protein: 60 g, target 90 to 130 g, 30 g to the minimum, 70 g to the maximum",
+  "Fat: 12 g, target 50 to 80 g, 38 g to the minimum, 68 g to the maximum",
+];
+
+/** The turns of one message that logs entries to the day `offset` days from today, then answers. */
+const logOn = (entries: object[], offset: number): FakeConverseTurn[] => [
+  ask(use("l1", "log_entries", { entries, day_offset: offset })),
+  say("Saved."),
+];
+const showWith = (input: object, id = "s1"): FakeConverseReply => ask(use(id, "show_day", input));
+const dayAt = (c: Ctx, day: string) => c.plans.read(day, "log");
+
+/** An answered question: nothing saved or changed, and what went back to the model holds no figure or product name. */
+function expectQuiet(c: Ctx, res: Reply, call: number): void {
+  expect(res).toMatchObject({
+    outcome: "answered",
+    totals: null,
+    screen_ref: null,
+    changed_entry_id: null,
+    removed_entry_ids: [],
+    already_gone_entry_ids: [],
+    saved_entry_ids: [],
+  });
+  const back = resultsOf(c, call)[0]!;
+  expect(back.is_error).not.toBe(true);
+  expect(back.content).not.toMatch(/\d|rice|chicken/i);
+}
+
+/** A refused question: the model gets the code, nothing is shown, and nothing is changed. */
+async function expectRefusal(input: object, code: string): Promise<void> {
+  const c = await setup([showWith(input), say("I could not show that.")], ON_FRIDAY);
+  const before = await dayAt(c, FRIDAY);
+  const res = await send(c, "what did I eat?");
+  const back = resultsOf(c, 1)[0]!;
+  expect(back.is_error).toBe(true);
+  expect(back.content).toContain(code);
+  expect(res.outcome).toBe("answered");
+  expect(res.text).toBe("I could not show that.");
+  expect(await dayAt(c, FRIDAY)).toEqual(before);
+}
+
+describe("ask about an earlier day", () => {
+  // cites: REQ-030/AC-004
+  it("lists Tuesday's entries by meal with product and amount, then the totals against the ranges", async () => {
+    const c = await setup(
+      [...logOn(TUESDAY_LUNCH, -3), showWith({ show: "entries", weekday: "tuesday" }), say("Here is Tuesday.")],
+      ON_FRIDAY,
+    );
+    await send(c, "Lunch on Tuesday: 150 g rice and 180 g chicken");
+    const before = await dayAt(c, TUESDAY);
+    expect(before.entries).toHaveLength(2);
+    const res = await send(c, "what did I eat on Tuesday?");
+    expectQuiet(c, res, 3);
+    for (const line of TUESDAY_LINES) expect(res.text).toContain(line);
+    expect(await dayAt(c, TUESDAY)).toEqual(before);
+    expect((await dayAt(c, FRIDAY)).entries).toEqual([]);
+  });
+
+  // cites: REQ-030/AC-005
+  it("says nothing is logged for Wednesday, with no totals, and changes nothing", async () => {
+    const c = await setup([showWith({ show: "entries", weekday: "wednesday" }), say("Here is Wednesday.")], ON_FRIDAY);
+    const before = await dayAt(c, WEDNESDAY);
+    const res = await send(c, "what did I eat on Wednesday?");
+    expectQuiet(c, res, 1);
+    expect(res.text).toContain(`Nothing is logged for Wednesday ${WEDNESDAY}`);
+    expect(res.text).not.toMatch(/Totals|target|kcal/);
+    expect(await dayAt(c, WEDNESDAY)).toEqual(before);
+    expect(before.entries).toEqual([]);
+  });
+
+  // cites: REQ-030/AC-006
+  it("lists a closed day's entries and totals as for an open day, and leaves the closed day as it was", async () => {
+    const c = await setup(
+      [...logOn(TUESDAY_LUNCH, -3), showWith({ show: "entries", weekday: "tuesday" }), say("Here is Tuesday.")],
+      ON_FRIDAY,
+    );
+    await send(c, "Lunch on Tuesday: 150 g rice and 180 g chicken");
+    expect((await c.app.inject({ method: "POST", url: `/days/${TUESDAY}/close` })).statusCode).toBe(200);
+    const before = await dayAt(c, TUESDAY);
+    expect(before.closed).toBe(true);
+    const res = await send(c, "what did I eat on Tuesday?");
+    expectQuiet(c, res, 3);
+    for (const line of TUESDAY_LINES) expect(res.text).toContain(line);
+    const after = await dayAt(c, TUESDAY);
+    expect(after).toEqual(before);
+    expect(after.closed).toBe(true);
+  });
+
+  // cites: REQ-030/AC-004, A-101
+  it("gives the day 7 days ago when the weekday named is today's weekday", async () => {
+    const rice = [{ meal: "lunch", product_id: P.rice, grams: 150 }];
+    const c = await setup(
+      [...logOn(rice, -7), showWith({ show: "entries", weekday: "Friday" }), say("Here is last Friday.")],
+      ON_FRIDAY,
+    );
+    await send(c, "Lunch last Friday: 150 g rice");
+    const before = await dayAt(c, "2026-12-04");
+    const res = await send(c, "what did I eat on Friday?");
+    expectQuiet(c, res, 3);
+    expect(res.text).toContain("Friday 2026-12-04");
+    expect(res.text).toContain("Lunch: Cooked rice, 150 g");
+    expect(res.text).not.toContain(FRIDAY);
+    expect(await dayAt(c, "2026-12-04")).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-004
+  it("refuses a day after today and shows nothing", async () => {
+    await expectRefusal({ show: "entries", day_offset: 1 }, "day.future");
+  });
+
+  // cites: REQ-030/AC-004
+  it("refuses a weekday and a day offset together and shows nothing", async () => {
+    await expectRefusal({ show: "entries", day_offset: -3, weekday: "tuesday" }, "day.inputs_conflict");
+  });
+
+  // cites: REQ-030/AC-004
+  it("refuses an unknown weekday name and shows nothing", async () => {
+    await expectRefusal({ show: "entries", weekday: "funday" }, "weekday.unknown");
+  });
+
+  // cites: REQ-030/AC-004
+  it("shows each asked day once, in the order asked, when one message asks several questions", async () => {
+    const c = await setup(
+      [
+        ...logOn(TUESDAY_LUNCH, -3),
+        ask(
+          use("s1", "show_day", { show: "entries", weekday: "tuesday" }),
+          use("s2", "show_day", { day_offset: -3 }),
+          use("s3", "show_day", {}),
+        ),
+        say("Here you go."),
+      ],
+      ON_FRIDAY,
+    );
+    await send(c, "Lunch on Tuesday: 150 g rice and 180 g chicken");
+    const before = await dayAt(c, TUESDAY);
+    const res = await send(c, "what did I eat on Tuesday, and how does today stand?");
+    expect(res.outcome).toBe("answered");
+    expect(res.text.split(`Tuesday ${TUESDAY}`)).toHaveLength(2);
+    expect(res.text.split("Cooked rice, 150 g")).toHaveLength(2);
+    expect(res.text).not.toContain(`How ${TUESDAY} stands`);
+    expect(res.text.indexOf(`Tuesday ${TUESDAY}`)).toBeLessThan(res.text.indexOf(`How ${FRIDAY} stands`));
+    expect(await dayAt(c, TUESDAY)).toEqual(before);
+  });
+});
+
+/** 102 g protein: 200 g of the bar and 150 g of the tofu (made up), inside the range of 90 to 130 g. */
+const INSIDE = [
+  { meal: "lunch", product_id: P.bar, grams: 200 },
+  { meal: "lunch", product_id: P.tofu, grams: 150 },
+];
+/** 158 g protein: 200 g of the bar and 350 g of the tofu (made up), above the range. */
+const ABOVE = [
+  { meal: "lunch", product_id: P.bar, grams: 200 },
+  { meal: "lunch", product_id: P.tofu, grams: 350 },
+];
+
+describe("the total lines of a question about today", () => {
+  // cites: REQ-030/AC-001, R-012
+  it("says within the range, minimum reached, with the distance to the maximum", async () => {
+    const c = await setup([...logTurns(INSIDE), showCall(), say("Here is the day.")]);
+    await send(c, "Lunch: 200 g protein bar and 150 g tofu");
+    const before = await dayOf(c);
+    const res = await send(c, QUESTION);
+    expectAnsweredWithoutFigures(c, res);
+    expect(res.text.split("\n")).toContain(
+      "Protein: 102 g, target 90 to 130 g, within the range, minimum reached, 28 g to the maximum",
+    );
+    expect(await dayOf(c)).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-001, R-012
+  it("says above the range, with the excess over the maximum", async () => {
+    const c = await setup([...logTurns(ABOVE), showCall(), say("Here is the day.")]);
+    await send(c, "Lunch: 200 g protein bar and 350 g tofu");
+    const before = await dayOf(c);
+    const res = await send(c, QUESTION);
+    expectAnsweredWithoutFigures(c, res);
+    expect(res.text.split("\n")).toContain("Protein: 158 g, target 90 to 130 g, above the range, 28 g over the maximum");
+    expect(await dayOf(c)).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-001, R-012
+  it("says no target range set for a nutrient with no range", async () => {
+    const c = await setup([...logTurns(SIXTY), showCall(), say("Here is the day.")], { skipFat: true });
+    await send(c, "Lunch: 200 g protein bar");
+    const before = await dayOf(c);
+    const res = await send(c, QUESTION);
+    expectAnsweredWithoutFigures(c, res);
+    const lines = res.text.split("\n");
+    expect(lines).toContain("Fat: 20 g, no target range set");
+    expect(lines).toContain("Protein: 60 g, target 90 to 130 g, 30 g to the minimum, 70 g to the maximum");
+    expect(await dayOf(c)).toEqual(before);
   });
 });

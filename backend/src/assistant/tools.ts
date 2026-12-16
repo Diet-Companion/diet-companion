@@ -4,6 +4,7 @@ import { DishPickRefused, EntryMissing, EntryRefused, type PlanRouteDeps } from 
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
 import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
+import { WEEKDAYS } from "./reply-block.js";
 
 /** A save threw something other than a refusal: the message ends as assistant.save_failed. */
 export class SaveFailedError extends Error {}
@@ -26,6 +27,7 @@ const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
 const DISH_KEYS: readonly string[] = ["meal", "dish_name", "day_offset"];
 const PRODUCT_KEYS: readonly string[] = ["name", "shop"];
 const CHANGE_INPUT_KEYS: readonly string[] = ["product_name", "grams", "pieces"];
+const SHOW_KEYS: readonly string[] = ["show", "day_offset", "weekday"];
 /** The days a log call may name, counted from today. A day after today is refused, but the call is read. */
 const MAX_OFFSET = 3650;
 /** The values every add needs, and the R-031 limits per 100 g of the assistant's adds (an exact limit is allowed). */
@@ -266,14 +268,42 @@ function redoLast(ctx: ToolContext, input: unknown): ToolResult {
 }
 
 /**
- * show_day (REQ-030/AC-001, AC-002, AC-009): no input in this part. A question about how today stands. The tool only
- * records the request on the message: it opens no write transaction, creates no day record and writes no undo row. The
- * server writes the figures after the commit (ADR-044/C-002), so what goes back to the model holds no figure to repeat.
+ * show_day (REQ-030/AC-001, AC-002, AC-004 to AC-006, AC-009): all input is optional. `show` is totals (the default) or
+ * entries; the day is `day_offset` (0 today, -1 yesterday) or a `weekday` name, never both, and today with neither. The
+ * server works out the date: a weekday name is the most recent past day with that name, so on a Friday "friday" is 7
+ * days ago (A-101). A day after today, both day inputs and an unknown weekday name are refused with a code and show
+ * nothing. The tool only records the request on the message: it opens no write transaction, creates no day record and
+ * writes no undo row. The server writes the lines after the commit (ADR-044/C-002), so what goes back to the model holds
+ * no figure, date or product name. A day asked twice is shown once, with its entries if either call asked for them.
  */
 function showDay(ctx: ToolContext, input: unknown): ToolResult {
-  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
-  ctx.tx.showsDay = true;
-  return result({ shown: "today_totals", note: "The app shows today's totals under your answer. Nothing was changed." });
+  const given = input === undefined || input === null ? {} : input;
+  if (!isRecord(given) || Object.keys(given).some((key) => !SHOW_KEYS.includes(key))) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const show = given.show ?? "totals";
+  const weekday = given.weekday;
+  const offset = readOffset(given);
+  if ((show !== "totals" && show !== "entries") || offset === undefined) return refusal({ error: "tool.input_invalid" });
+  if (weekday !== undefined && typeof weekday !== "string") return refusal({ error: "tool.input_invalid" });
+  if (weekday !== undefined && given.day_offset !== undefined) return refusal({ error: "day.inputs_conflict" });
+  let shift = offset;
+  if (typeof weekday === "string") {
+    const named = WEEKDAYS.findIndex((name) => name.toLowerCase() === weekday.trim().toLowerCase());
+    if (named < 0) return refusal({ error: "weekday.unknown" });
+    const today = new Date(`${ctx.tx.day}T00:00:00.000Z`).getUTCDay();
+    shift = -(((today - named + 6) % 7) + 1);
+  }
+  const day = shiftDay(ctx.tx.day, shift);
+  if (day > ctx.tx.day) return refusal({ error: "day.future" });
+  const entries = show === "entries";
+  const asked = ctx.tx.shownDays.find((item) => item.day === day);
+  if (asked) asked.entries = asked.entries || entries;
+  else ctx.tx.shownDays.push({ day, entries });
+  return result({
+    shown: entries ? "day_entries" : "day_totals",
+    note: "The app shows it under your answer. Nothing was changed.",
+  });
 }
 
 /**
