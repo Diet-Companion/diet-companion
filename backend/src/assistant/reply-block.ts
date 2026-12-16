@@ -41,6 +41,22 @@ function totalLine(n: NutrientResult): string {
 }
 
 /**
+ * One nutrient of the day as an answer to a question about how the day stands (REQ-030/AC-001, AC-002, A-100): the total,
+ * the range, and the distance to the minimum and to the maximum (R-012). At the maximum the distance to it is 0.
+ */
+function distanceLine(n: NutrientResult): string {
+  const base = `${NUTRIENT_NAMES[n.nutrient]}: ${n.total} ${n.unit}`;
+  if (n.minimum === null || n.maximum === null) return `${base}, no target range set`;
+  const range = `${base}, target ${n.minimum} to ${n.maximum} ${n.unit}`;
+  if (n.total < n.minimum) {
+    return `${range}, ${n.minimum - n.total} ${n.unit} to the minimum, ${n.maximum - n.total} ${n.unit} to the maximum`;
+  }
+  if (n.total > n.maximum) return `${range}, above the range, ${n.total - n.maximum} ${n.unit} over the maximum`;
+  if (n.total === n.maximum) return `${range}, at the maximum, 0 ${n.unit} left to the maximum`;
+  return `${range}, within the range, minimum reached, ${n.maximum - n.total} ${n.unit} to the maximum`;
+}
+
+/**
  * The server's part of the reply (REQ-026/AC-002): one line per entry this message saved or changed, then the day's totals
  * for calories, protein and fat against the ranges. Read after the commit and worked out from the stored entries, never
  * typed by the model.
@@ -60,4 +76,13 @@ export async function savedEntriesBlock(deps: PlanRouteDeps, day: string, savedI
 export async function dayTotals(deps: PlanRouteDeps, day: string): Promise<DayResult> {
   const log = await deps.plans.read(day, "log");
   return (await buildSheetParts(deps, day, log.entries, log.closed)).result;
+}
+
+/**
+ * The server's answer to "how does the day stand" (REQ-030/AC-001, AC-002, AC-009): the figures come from the one totals
+ * function, so a closed day shows the ranges stored when it was closed (R-013). Read only; written after the commit.
+ */
+export async function showDayBlock(deps: PlanRouteDeps, day: string): Promise<string> {
+  const result = await dayTotals(deps, day);
+  return [`How ${day} stands against the targets:`, ...result.nutrients.map(distanceLine)].join("\n");
 }
