@@ -19,7 +19,7 @@ ADRs leave open. Where they differ, the accepted ADRs under `architecture/system
 - **IF-001** is spec-first: the contract is the source of truth, and request and response types and
   validators follow it exactly. `architecture/system/interfaces/IF-001.md` lists its versions and
   their files. Use the version your ticket names, or else the newest one marked `approved`.
-  `openapi.json` is version 1.0.0, not the current one.
+  A version marked `replaced` has no file any more: use its `replacement` instead.
 
 ## Root scripts (the work sandbox runs these, `.staff/code.yml`)
 
