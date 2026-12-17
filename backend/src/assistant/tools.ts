@@ -1,10 +1,17 @@
 import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
 import { DayClosedError, isMeal, type Meal } from "../plan-store.js";
-import { DishPickRefused, EntryMissing, EntryRefused, type PlanRouteDeps } from "../plan.js";
+import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
 import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
-import { WEEKDAYS } from "./reply-block.js";
+import {
+  closerProposal,
+  distanceOutside,
+  MAX_DINNER_PROPOSALS,
+  type DinnerItem,
+  type DinnerState,
+} from "./dinner.js";
+import { dinnerNutrients, WEEKDAYS } from "./reply-block.js";
 
 /** A save threw something other than a refusal: the message ends as assistant.save_failed. */
 export class SaveFailedError extends Error {}
@@ -21,6 +28,8 @@ export interface ToolContext {
   /** The lookup seam (CMP-003) of add_product_from_lookup. Absent: the tool answers lookup.unavailable. */
   lookup?: ProductLookupProvider;
   runId?: string;
+  /** What this message keeps of its suggested dinners (REQ-030/AC-007). */
+  dinner: DinnerState;
 }
 
 const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
@@ -28,6 +37,7 @@ const DISH_KEYS: readonly string[] = ["meal", "dish_name", "day_offset"];
 const PRODUCT_KEYS: readonly string[] = ["name", "shop"];
 const CHANGE_INPUT_KEYS: readonly string[] = ["product_name", "grams", "pieces"];
 const SHOW_KEYS: readonly string[] = ["show", "day_offset", "weekday"];
+const DINNER_ITEM_KEYS: readonly string[] = ["product_id", "grams", "pieces"];
 /** The days a log call may name, counted from today. A day after today is refused, but the call is read. */
 const MAX_OFFSET = 3650;
 /** The values every add needs, and the R-031 limits per 100 g of the assistant's adds (an exact limit is allowed). */
@@ -343,6 +353,107 @@ async function logDish(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   }
 }
 
+/**
+ * dinner_options (REQ-030/AC-007, AC-008, read only): what the model needs to choose a dinner. Per nutrient with a range,
+ * how much today's logged food leaves to the minimum and to the maximum (never below 0), and every selectable product with
+ * its per-100 g values and piece weight inside a delimited data block with every less-than sign escaped (ADR-044/C-006).
+ */
+async function dinnerOptions(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  const left = (await dinnerNutrients(ctx.deps, ctx.tx.day, [])).flatMap((n) =>
+    n.minimum === null || n.maximum === null
+      ? []
+      : [
+          {
+            nutrient: n.nutrient,
+            unit: n.unit,
+            to_minimum: Math.max(0, n.minimum - n.total),
+            to_maximum: Math.max(0, n.maximum - n.total),
+          },
+        ],
+  );
+  const products = (await ctx.deps.products.listByState("selectable")).map(({ product }) => ({
+    id: product.id,
+    name: product.name,
+    calories: product.calories,
+    protein: product.protein,
+    fat: product.fat,
+    piece_weight: product.piece_weight ?? null,
+  }));
+  const data = JSON.stringify(products).replaceAll("<", "&lt;");
+  return { content: `${JSON.stringify({ left_today: left })}<data kind="products">${data}</data>`, isError: false };
+}
+
+/** The items of a suggest_dinner input when it fits the tool's schema, else undefined. */
+function readDinnerItems(input: unknown): Array<Record<string, unknown>> | undefined {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || !Array.isArray(input.items)) return undefined;
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of input.items as unknown[]) {
+    if (!isRecord(item) || Object.keys(item).some((key) => !DINNER_ITEM_KEYS.includes(key))) return undefined;
+    if (typeof item.product_id !== "string") return undefined;
+    if (item.grams !== undefined && typeof item.grams !== "number") return undefined;
+    if (item.pieces !== undefined && typeof item.pieces !== "number") return undefined;
+    out.push(item);
+  }
+  return out;
+}
+
+/** The refusal reasons of one proposed item, by the rules log_entries uses (R-007); empty when the item is fine. */
+async function dinnerItemReasons(ctx: ToolContext, item: Record<string, unknown>): Promise<string[]> {
+  const reasons: string[] = [];
+  const amount = readAmount(item);
+  if (typeof amount === "string") reasons.push(amount);
+  const found = await ctx.deps.products.get(item.product_id as string);
+  if (!found) reasons.push("product_not_found");
+  else {
+    if (!isSelectable(found.state)) reasons.push("product_not_selectable");
+    if (typeof amount !== "string" && amount.pieces !== null && !((found.product.piece_weight ?? 0) > 0)) {
+      reasons.push("piece_without_weight");
+    }
+  }
+  return reasons;
+}
+
+/**
+ * suggest_dinner (REQ-030/AC-007, AC-008): the model proposes products with amounts and the app checks them. Nothing is
+ * saved and no write transaction opens. Every item is checked as log_entries checks it; a proposal with a refused item or
+ * with no items is not kept. A checked proposal is valued as today's log plus the items through the one totals function,
+ * kept when it is the closest so far, and answered per nutrient as below, inside or above its range and by how much. At
+ * most MAX_DINNER_PROPOSALS are checked in a message. The server writes the answer's lines after the commit.
+ */
+async function suggestDinner(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const raw = readDinnerItems(input);
+  if (!raw) return refusal({ error: "tool.input_invalid" });
+  if (raw.length === 0) return refusal({ error: "dinner.no_items" });
+  if (ctx.dinner.checked >= MAX_DINNER_PROPOSALS) return refusal({ error: "dinner.limit_reached" });
+  const results: Array<{ index: number; reasons: string[] }> = [];
+  for (const [index, item] of raw.entries()) {
+    const reasons = await dinnerItemReasons(ctx, item);
+    if (reasons.length > 0) results.push({ index, reasons });
+  }
+  if (results.length > 0) return refusal({ error: "entry.invalid", results });
+  const items: DinnerItem[] = raw.map((item) => ({
+    product_id: item.product_id as string,
+    grams: typeof item.grams === "number" ? item.grams : null,
+    pieces: typeof item.pieces === "number" ? item.pieces : null,
+  }));
+  const nutrients = await dinnerNutrients(ctx.deps, ctx.tx.day, items);
+  ctx.dinner.checked += 1;
+  ctx.dinner.best = closerProposal(ctx.dinner.best, { items, nutrients });
+  const fits = nutrients.every((n) => distanceOutside(n) === 0);
+  return result({
+    fits,
+    nutrients: nutrients.map((n) => ({
+      nutrient: n.nutrient,
+      unit: n.unit,
+      status: n.status === "no_range" ? "no_range" : n.status === "yellow" ? "below" : n.status === "red" ? "above" : "inside",
+      by: distanceOutside(n),
+    })),
+    proposals_left: MAX_DINNER_PROPOSALS - ctx.dinner.checked,
+    note: "Nothing was saved. The app shows the closest dinner it checked under your answer.",
+  });
+}
+
 function foundNumber(value: number | null | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -425,6 +536,8 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "undo_last") return undoLast(ctx, input);
   if (name === "redo_last") return redoLast(ctx, input);
   if (name === "show_day") return showDay(ctx, input);
+  if (name === "dinner_options") return dinnerOptions(ctx, input);
+  if (name === "suggest_dinner") return suggestDinner(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }

@@ -1,5 +1,6 @@
 import type { PlanRouteDeps } from "../plan.js";
 import type { Meal, StoredEntry } from "../plan-store.js";
+import { dinnerEntries, type DinnerItem } from "./dinner.js";
 import { buildSheetParts, entryValues, roundTotal, type DayResult, type NutrientResult } from "../totals.js";
 
 const MEAL_NAMES: Record<Meal, string> = {
@@ -84,6 +85,49 @@ export async function savedEntriesBlock(deps: PlanRouteDeps, day: string, savedI
 export async function dayTotals(deps: PlanRouteDeps, day: string): Promise<DayResult> {
   const log = await deps.plans.read(day, "log");
   return (await buildSheetParts(deps, day, log.entries, log.closed)).result;
+}
+
+/**
+ * Today's logged entries plus the proposed dinner, through the one totals function (REQ-030/AC-008, R-012). Nothing is
+ * stored: the items are valued as entries of the dinner meal. A closed day shows the ranges stored when it was closed.
+ */
+export async function dinnerNutrients(
+  deps: PlanRouteDeps,
+  day: string,
+  items: readonly DinnerItem[],
+): Promise<NutrientResult[]> {
+  const log = await deps.plans.read(day, "log");
+  const parts = await buildSheetParts(deps, day, [...log.entries, ...dinnerEntries(items)], log.closed);
+  return parts.result.nutrients;
+}
+
+/** One nutrient outside its range, with the distance to the crossed limit; undefined when inside or with no range. */
+function misfitLine(n: NutrientResult): string | undefined {
+  if (n.minimum === null || n.maximum === null) return undefined;
+  if (n.total < n.minimum) return `${NUTRIENT_NAMES[n.nutrient]}: ${n.minimum - n.total} ${n.unit} under the minimum`;
+  if (n.total > n.maximum) return `${NUTRIENT_NAMES[n.nutrient]}: ${n.total - n.maximum} ${n.unit} over the maximum`;
+  return undefined;
+}
+
+/**
+ * The server's facts about a suggested dinner (REQ-030/AC-007, AC-008, ADR-044/C-002), worked out after the commit from
+ * the kept proposal: one line per product under a heading that says nothing is saved, the day's totals with the dinner
+ * against the ranges, and one line for each nutrient outside its range. Read only.
+ */
+export async function dinnerBlock(deps: PlanRouteDeps, day: string, items: readonly DinnerItem[]): Promise<string> {
+  const lines: string[] = [];
+  for (const entry of dinnerEntries(items)) lines.push(await entryLine(deps, entry));
+  const nutrients = await dinnerNutrients(deps, day, items);
+  const misfits = nutrients.flatMap((n) => misfitLine(n) ?? []);
+  const parts = [
+    "Suggested dinner (a suggestion, not saved):",
+    ...lines,
+    "",
+    `Totals for ${day} with this dinner against the targets:`,
+    ...nutrients.map(distanceLine),
+  ];
+  if (misfits.length > 0) parts.push("", "This dinner does not fit the targets:", ...misfits);
+  return parts.join("\n");
 }
 
 /**
