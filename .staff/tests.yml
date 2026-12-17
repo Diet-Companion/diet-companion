@@ -22,6 +22,13 @@ areas:
           paths:                    # stores
             - backend/src/**/postgres-*.ts
             - backend/src/**/in-memory-*.ts
+            # In-memory stores. The API tests run PostgreSQL, so no API test can reach them.
+            - backend/src/shopping-plan-store.ts
+            - backend/src/plan-product-store.ts
+            - backend/src/balance-store.ts
+            - backend/src/target-store.ts
+            - backend/src/planning-notes-store.ts
+            - backend/src/assistant/conversation-store.ts
           functions:
             # Login checks (backend/src/auth/** is already `protected` in .staff/code.yml).
             - requireOwner
