@@ -34,7 +34,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: b971d3a2b19d5f0509264296969a66f42cb7cef4
+  STAFF_SHA: 90dd01969c7976087c642531051f03b2263764e6
   STAFF_REPO: Diet-Companion/staff
   DEVELOPER_BOT_LOGIN: diet-companion-engineering[bot]
   QA_BOT_LOGIN: diet-companion-qa[bot]
