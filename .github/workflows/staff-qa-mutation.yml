@@ -8,8 +8,9 @@
 # the tests' own citations do. It posts no status and blocks nothing.
 #   facts   Base code only, with read-only tokens. It resolves the PR and reads the ticket's line. Only operation
 #           IDs, interface versions and a reason code leave it, never other ticket text.
-#   run     No secrets and a read-only token: it executes the PR's tests. The maps come from main and the
-#           script from the pinned staff commit, so a PR can't change how it is measured.
+#   run     No secrets and a read-only token. The PR's code runs only in a container without a network, which holds
+#           copies and a database of its own (S-QA-060, Isolation). The existing tests run before it, in another one.
+#           The maps come from main and the script from the pinned staff commit, so a PR can't change how it is measured.
 #   report  Holds the token that can comment. It never checks out the PR or runs its code: it reads the run
 #           job's result.json, which the script shape-checks and escapes. The run summary has the same figures.
 # Runs from the base branch (pull_request_target), only for agent/test-gen-api/* branches of this repo and PRs to
@@ -33,7 +34,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: 2cbaec91d3927ae4c435eea026b18daf188629c6
+  STAFF_SHA: 9f600e7247477325d2c52d364134e22e7652842a
   STAFF_REPO: Diet-Companion/staff
   MARKER: "<!-- staff-qa-mutation-report:v1 -->"
 
@@ -143,23 +144,9 @@ jobs:
   run:
     needs: facts
     runs-on: ubuntu-24.04
-    timeout-minutes: 50   # install and build, plus two mutation runs capped at 20 minutes each
+    timeout-minutes: 75   # install and build, then 40 minutes shared by both sides' runs (S-DEVOPS-032)
     permissions:
       contents: read
-    services:
-      postgres:
-        # postgres:17-alpine, pinned by digest (S-SEC-009). Throwaway, like CI's integration service.
-        image: mirror.gcr.io/library/postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
-        env:
-          POSTGRES_USER: sandbox
-          POSTGRES_PASSWORD: sandbox-only-throwaway   # a disposable service container, not a secret
-          POSTGRES_DB: diet_companion_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U sandbox -d diet_companion_test"
-          --health-interval 2s --health-timeout 5s --health-retries 15
-    env:
-      DATABASE_URL: postgres://sandbox:sandbox-only-throwaway@localhost:5432/diet_companion_test
     steps:
       - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
