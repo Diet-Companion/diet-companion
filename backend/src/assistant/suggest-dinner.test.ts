@@ -56,6 +56,10 @@ const WORDS = "Here is a suggestion.";
 interface SetupOptions {
   /** Leave the fat range unset. */
   skipFat?: boolean;
+  /** Set no range at all. */
+  noRanges?: boolean;
+  /** Set only the protein range. */
+  onlyProtein?: boolean;
   /** Extra products after the catalog (ids p-7 and on). */
   extra?: NewProduct[];
 }
@@ -74,6 +78,7 @@ async function setup(script: readonly FakeConverseTurn[], options: SetupOptions 
     ["fat", 50, 80],
   ] as const) {
     if (options.skipFat && nutrient === "fat") continue;
+    if (options.noRanges || (options.onlyProtein && nutrient !== "protein")) continue;
     await targets.save({ nutrient, minimum, maximum, effective_from: "2026-01-01" });
   }
   for (const product of [...CATALOG, ...(options.extra ?? [])]) await products.add(product);
@@ -277,6 +282,109 @@ describe("suggest a dinner that keeps today on target", () => {
     const res = await send(c, QUESTION);
     // 200 kcal of logged salmon plus 130 kcal of rice; the 2000 kcal of planned bars are not counted.
     expect(res.text).toContain("Calories: 330 kcal");
+  });
+});
+
+describe("suggest a dinner in the remaining cases", () => {
+  // cites: REQ-030/AC-010
+  it("says no target ranges are set, suggests no dinner and saves nothing", async () => {
+    const c = await setup([suggestCall([{ product_id: P.rice, grams: 100 }]), say(WORDS)], { noRanges: true });
+    const before = await stored(c);
+    const res = await send(c, QUESTION);
+    expectNothingSaved(res);
+    expect(res.text).toContain("No target ranges are set");
+    expect(res.text).not.toContain("Suggested dinner");
+    expect(resultsOf(c, 1)[0]!.content).toContain("dinner.no_ranges");
+    expect(await stored(c)).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-010
+  it("gives the model no products when no range is set", async () => {
+    const c = await setup([optionsCall(), say(WORDS)], { noRanges: true });
+    const res = await send(c, QUESTION);
+    expectNothingSaved(res);
+    expect(res.text).toContain("No target ranges are set");
+    const back = resultsOf(c, 1)[0]!.content;
+    expect(back).toContain('"no_ranges":true');
+    expect(back).not.toContain("<data");
+  });
+
+  // cites: REQ-030/AC-011
+  it("checks the proposal against the ranges stored at closing when today is closed", async () => {
+    const c = await setup([...logTurns, suggestCall([{ product_id: P.salmon, grams: 100 }]), say(WORDS)]);
+    await send(c, "Breakfast, lunch and a snack");
+    await c.plans.closeDay(TODAY, NOON, async () => [
+      { nutrient: "calories", minimum: 1000, maximum: 1500 },
+      { nutrient: "protein", minimum: 50, maximum: 100 },
+      { nutrient: "fat", minimum: 20, maximum: 60 },
+    ]);
+    const before = await stored(c);
+    const res = await send(c, QUESTION);
+    expectNothingSaved(res);
+    expect(res.text).toContain("Dinner: Salmon fillet, 100 g");
+    expect(res.text).not.toContain("does not fit");
+    // Inside the closing ranges; the ranges set now (1800 to 2200 kcal) would make it fall short.
+    expect((JSON.parse(resultsOf(c, 3)[0]!.content) as { fits: boolean }).fits).toBe(true);
+    expect(await stored(c)).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-012
+  it("adds to the logged dinner entries, ignores the planned ones and saves nothing", async () => {
+    const c = await setup([
+      logCall([...EARLIER, { meal: "dinner", product_id: P.salmon, grams: 100 }]),
+      say("Saved."),
+      suggestCall([{ product_id: P.salmon, grams: 200 }]),
+      say(WORDS),
+    ]);
+    await send(c, "Log my day");
+    await c.plans.mutate(
+      TODAY,
+      NOON,
+      (tx) => tx.add({ meal: "dinner", product_id: P.bar, dish_id: null, grams: 500, pieces: null, from_dish_id: null }),
+      "plan",
+    );
+    const before = await stored(c);
+    const res = await send(c, QUESTION);
+    expectNothingSaved(res);
+    // 1160 + 200 logged + 400 suggested; the planned bars are not counted. Protein 55 + 20 + 40 = 115.
+    expect(res.text).toContain("Calories: 1760 kcal");
+    expect(res.text).toContain("Protein: 115 g, target 90 to 130 g, within the range");
+    expect(await stored(c)).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-013
+  it("uses the ranges that are set and says no range is set for the others", async () => {
+    const c = await setup([...logTurns, suggestCall([{ product_id: P.salmon, grams: 200 }]), say(WORDS)], {
+      onlyProtein: true,
+    });
+    await send(c, "Breakfast, lunch and a snack");
+    const before = await stored(c);
+    const res = await send(c, QUESTION);
+    expectNothingSaved(res);
+    expect(res.text).toContain("Dinner: Salmon fillet, 200 g");
+    expect(res.text).toContain("Protein: 95 g, target 90 to 130 g, within the range");
+    expect(res.text).toContain("Calories: 1560 kcal, no target range set");
+    expect(res.text).toContain("Fat: 48 g, no target range set");
+    expect(res.text).not.toContain("does not fit");
+    expect(await stored(c)).toEqual(before);
+  });
+
+  // cites: REQ-030/AC-014
+  it("shows the closest dinner and by how much fat is over the maximum when the day is already over it", async () => {
+    const butter = { meal: "lunch", product_id: "p-7", grams: 100 };
+    const c = await setup(
+      [logCall([...EARLIER, butter]), say("Saved."), suggestCall([{ product_id: P.rice, grams: 100 }]), say(WORDS)],
+      { extra: [item("Butter", 700, 1, 80)] },
+    );
+    await send(c, "Breakfast, lunch and a snack");
+    const before = await stored(c);
+    const res = await send(c, QUESTION);
+    expectNothingSaved(res);
+    expect(res.text).toContain("Dinner: Cooked rice, 100 g");
+    expect(res.text).toContain("Fat: 106 g, target 50 to 80 g, above the range, 26 g over the maximum");
+    expect(res.text).toContain("This dinner does not fit the targets:");
+    expect(res.text).toContain("Fat: 26 g over the maximum");
+    expect(await stored(c)).toEqual(before);
   });
 });
 
