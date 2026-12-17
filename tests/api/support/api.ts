@@ -6,7 +6,14 @@
 // Needs DATABASE_URL, a throwaway test database (CI's integration job provides one).
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { CompleteProvider, LabelProvider, LabelValues, LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
+import type {
+  CompleteProvider,
+  ConversationProvider,
+  LabelProvider,
+  LabelValues,
+  LookupValues,
+  ProductLookupProvider,
+} from "@diet-companion/label-reader";
 import {
   createFakeCompleter,
   createFakeConversation,
@@ -113,6 +120,11 @@ export interface Api {
    * option. Use it when the answer holds ids that exist only after the test has created its data.
    */
   scriptComplete(script: readonly FakeCompleteAnswer[]): void;
+  /**
+   * Replaces the turns of the fake conversation provider and forgets the calls recorded so far. Needs the converse
+   * option. Use it when a turn holds ids that exist only after the test has created its data.
+   */
+  scriptConverse(script: readonly FakeConverseTurn[]): void;
   /** Logs in as the Owner; later requests carry the session cookie. */
   login(): Promise<void>;
   /** Forgets the session cookie, so requests are anonymous. */
@@ -236,13 +248,16 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
       : { complete: (...args: Parameters<CompleteProvider["complete"]>) => completer.complete(...args) };
 
   // The assistant's model seam. A reply turn without its own usage reports the per-call charge of the spend option.
-  let conversation: FakeConversation | undefined;
-  if (options.converse !== undefined) {
-    const turns: FakeConverseTurn[] = options.converse.map((turn) =>
+  // A delegating provider, so scriptConverse can swap the fake without rebuilding the app.
+  const makeConversation = (script: readonly FakeConverseTurn[]): FakeConversation => {
+    const turns: FakeConverseTurn[] = script.map((turn) =>
       meter !== undefined && "content" in turn && turn.usage === undefined ? { ...turn, usage: callUsage } : turn,
     );
-    conversation = createFakeConversation(turns, meter === undefined ? {} : { meter });
-  }
+    return createFakeConversation(turns, meter === undefined ? {} : { meter });
+  };
+  let conversation = options.converse === undefined ? undefined : makeConversation(options.converse);
+  const conversationProvider: ConversationProvider | undefined =
+    conversation === undefined ? undefined : { converse: (...args) => conversation!.converse(...args) };
 
   // The same PostgreSQL stores as backend/src/server.ts. A store left out here would silently be the in-memory default.
   const productStore = new PostgresProductStore(pool, randomUUID);
@@ -266,7 +281,7 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     labelProvider,
     lookupProvider,
     completeProvider,
-    conversationProvider: conversation,
+    conversationProvider,
     spendMeter: meter,
     ...(meter === undefined ? {} : { timeZone: spendZone }),
     clock: options.now,
@@ -295,6 +310,10 @@ export async function startApi(options: ApiOptions = {}): Promise<Api> {
     scriptComplete(script) {
       if (options.complete === undefined) throw new Error("scriptComplete needs the complete option");
       completer = makeCompleter(script);
+    },
+    scriptConverse(script) {
+      if (options.converse === undefined) throw new Error("scriptConverse needs the converse option");
+      conversation = makeConversation(script);
     },
     async login() {
       const res = await app.inject({ method: "POST", url: "/auth/login", payload: { password } });
