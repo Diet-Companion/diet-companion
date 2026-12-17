@@ -35,6 +35,16 @@
     "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
   },
   {
+    "name": "dinner_options",
+    "description": "Get what you need to choose a dinner for today. Reads only. Takes no input. The result says, for each nutrient with a range, how much today's logged food leaves to the minimum and to the maximum, and a data block with every selectable product: id, name, calories, protein and fat per 100 g, and piece weight (null when it has none, so count it in grams).",
+    "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
+    "name": "suggest_dinner",
+    "description": "Check a proposed dinner for today. Saves nothing. Give items: each a product id from dinner_options and an amount, grams or pieces, a whole number of 1 or more. The app adds the items to today's logged entries and tells you per nutrient whether the day would be below, inside or above its range and by how much, and whether it fits, so you can propose another dinner. It keeps the closest proposal and shows it under your answer. At most 5 proposals are checked in a message: after that it comes back as dinner.limit_reached. An error comes back with its code: dinner.no_items, entry.invalid (with the refused items and their reasons, such as piece_without_weight), dinner.limit_reached or tool.input_invalid; a refused proposal is not kept.",
+    "input_schema": { "type": "object", "properties": { "items": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": { "product_id": { "type": "string" }, "grams": { "type": "integer", "minimum": 1 }, "pieces": { "type": "integer", "minimum": 1 } }, "required": ["product_id"], "additionalProperties": false } } }, "required": ["items"], "additionalProperties": false }
+  },
+  {
     "name": "show_day",
     "description": "Show how a day stands against the targets, or what was eaten on it. Reads only. All input is optional. show is totals (the default: the day's totals for calories, protein and fat, each range and the distance to its minimum and maximum) or entries (the day's entries by meal with product and amount, then the same totals). Name the day with day_offset (0 today, -1 yesterday) or with weekday, a weekday name such as friday meaning the most recent past day with that name, never both; with neither it is today, and you never name a date. The app works out the date and adds the lines to your answer, for an open or a closed day; what comes back to you is only a confirmation with no figures, dates or product names, so give none and work out none. A question never changes anything. An error comes back with its code and nothing is shown: day.future, day.inputs_conflict, weekday.unknown or tool.input_invalid.",
     "input_schema": { "type": "object", "properties": { "show": { "type": "string", "enum": ["totals", "entries"] }, "day_offset": { "type": "integer", "minimum": -3650, "maximum": 3650 }, "weekday": { "type": "string", "minLength": 1 } }, "additionalProperties": false }
