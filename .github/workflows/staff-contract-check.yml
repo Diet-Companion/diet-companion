@@ -91,6 +91,16 @@ jobs:
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
+          set -euo pipefail
+          # A status belongs to a commit, not to a PR. So another PR with the commit of a Developer PR, from a fork for
+          # example, gets nothing here: the status on that commit is the checked PR's own.
+          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" > "$RUNNER_TEMP/pulls.json"
+          same=$(jq -s --arg head "$HEAD_SHA" --arg repo "$REPO" --arg dev "$DEVELOPER_BOT_LOGIN" \
+            'any(.[][]; .head.sha == $head and .head.repo.full_name == $repo and ((.head.ref | test("^agent/(developer|dev-upkeep)/")) or .user.login == $dev))' \
+            "$RUNNER_TEMP/pulls.json")
+          if [ "$same" != false ]; then
+            echo "This commit is also the head of a PR that this check applies to."; exit 0
+          fi
           gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context="$STATUS_CONTEXT" \
             -f description="Not a DEV agent PR: the contract check applies to agent PRs only" --silent
 
