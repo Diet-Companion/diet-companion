@@ -360,7 +360,7 @@ async function logDish(ctx: ToolContext, input: unknown): Promise<ToolResult> {
  */
 async function dinnerOptions(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
-  const left = (await dinnerNutrients(ctx.deps, ctx.tx.day, [])).flatMap((n) =>
+  const left = (await dinnerNutrients(ctx.deps, ctx.tx.day, [], await ctx.tx.loggedToday())).flatMap((n) =>
     n.minimum === null || n.maximum === null
       ? []
       : [
@@ -437,7 +437,7 @@ async function suggestDinner(ctx: ToolContext, input: unknown): Promise<ToolResu
     grams: typeof item.grams === "number" ? item.grams : null,
     pieces: typeof item.pieces === "number" ? item.pieces : null,
   }));
-  const nutrients = await dinnerNutrients(ctx.deps, ctx.tx.day, items);
+  const nutrients = await dinnerNutrients(ctx.deps, ctx.tx.day, items, await ctx.tx.loggedToday());
   ctx.dinner.checked += 1;
   ctx.dinner.best = closerProposal(ctx.dinner.best, { items, nutrients });
   const fits = nutrients.every((n) => distanceOutside(n) === 0);

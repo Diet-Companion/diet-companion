@@ -95,8 +95,10 @@ export async function dinnerNutrients(
   deps: PlanRouteDeps,
   day: string,
   items: readonly DinnerItem[],
+  logged?: readonly StoredEntry[],
 ): Promise<NutrientResult[]> {
-  const log = await deps.plans.read(day, "log");
+  // `logged` is today's log as the message's open transaction sees it; an open transaction means an open day.
+  const log = logged ? { entries: [...logged], closed: false } : await deps.plans.read(day, "log");
   const parts = await buildSheetParts(deps, day, [...log.entries, ...dinnerEntries(items)], log.closed);
   return parts.result.nutrients;
 }

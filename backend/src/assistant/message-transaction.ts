@@ -218,6 +218,17 @@ export class MessageTransaction {
     return saved;
   }
 
+  /**
+   * Today's log entries as this message's open transaction sees them, in day order, so food the message just saved,
+   * changed or undid counts (REQ-030/AC-008). Undefined when the message has no entry write on today's log: the committed
+   * log is then the whole truth. It opens no transaction, so a message that only asks writes nothing.
+   */
+  async loggedToday(): Promise<StoredEntry[] | undefined> {
+    if (this.session === undefined || this.entryDay !== this.day) return undefined;
+    const { tx } = await this.entryTx(this.day);
+    return sortEntries((await tx.listCreated()).map((item) => item.entry));
+  }
+
   /** True when this message wrote something that an undo could reverse, or undid a reply. */
   hasUndoRecords(): boolean {
     return this.undoRecords.length > 0;
