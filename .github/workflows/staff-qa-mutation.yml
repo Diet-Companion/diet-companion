@@ -5,7 +5,7 @@
 # Breaks the code under test in small ways and counts how many of the broken versions the PR's tests catch. Below 60% of
 # those that they or the existing tests catch, the check `staff/mutation-gate` fails. The code under test comes from an
 # operator's `Operations under test:` line in the ticket. Without one, the script finds in git what was built for the
-# ticket's criteria.
+# ticket's criteria, and the tests must then also catch 50% of all scored versions, including those that nobody catches.
 #   other   Every other PR: the check passes at once as "not applicable", so it can be required in the ruleset.
 #   facts   Base code only, with read-only tokens. It resolves the PR, reads the ticket's facts and whether the PR
 #           is or was based on another branch than main. No ticket text leaves it but operation, criterion and version IDs.
@@ -33,7 +33,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: 3ac9a596928479e02221d3025ac581845a1f518f
+  STAFF_SHA: adc8b312e2585d1e4941048a98f2f6b57ad2572b
   STAFF_REPO: Diet-Companion/staff
   MARKER: "<!-- staff-qa-mutation-report:v1 -->"
   CHECK: staff/mutation-gate
