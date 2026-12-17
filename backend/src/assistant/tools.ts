@@ -99,6 +99,12 @@ const changeClosedNotice = (day: string): string =>
 const undoClosedNotice = (day: string): string =>
   `The day ${day} is closed, so nothing in it was undone. You can view it on the log screen for ${day}.`;
 
+/** The server's plain line when no target range is set, so no dinner is suggested (REQ-030/AC-010, A-165). */
+const NO_RANGES_NOTICE = "No target ranges are set for calories, protein or fat, so no dinner is suggested.";
+
+/** True when a nutrient has a target range. */
+const hasRange = (n: { minimum: number | null; maximum: number | null }): boolean => n.minimum !== null && n.maximum !== null;
+
 function note(ctx: ToolContext, text: string): void {
   if (!ctx.tx.notices.includes(text)) ctx.tx.notices.push(text);
 }
@@ -360,7 +366,12 @@ async function logDish(ctx: ToolContext, input: unknown): Promise<ToolResult> {
  */
 async function dinnerOptions(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
-  const left = (await dinnerNutrients(ctx.deps, ctx.tx.day, [], await ctx.tx.loggedToday())).flatMap((n) =>
+  const base = await dinnerNutrients(ctx.deps, ctx.tx.day, [], await ctx.tx.loggedToday());
+  if (!base.some(hasRange)) {
+    note(ctx, NO_RANGES_NOTICE);
+    return result({ left_today: [], no_ranges: true, note: "No target range is set. Suggest no dinner." });
+  }
+  const left = base.flatMap((n) =>
     n.minimum === null || n.maximum === null
       ? []
       : [
@@ -426,6 +437,11 @@ async function suggestDinner(ctx: ToolContext, input: unknown): Promise<ToolResu
   if (!raw) return refusal({ error: "tool.input_invalid" });
   if (raw.length === 0) return refusal({ error: "dinner.no_items" });
   if (ctx.dinner.checked >= MAX_DINNER_PROPOSALS) return refusal({ error: "dinner.limit_reached" });
+  const logged = await ctx.tx.loggedToday();
+  if (!(await dinnerNutrients(ctx.deps, ctx.tx.day, [], logged)).some(hasRange)) {
+    note(ctx, NO_RANGES_NOTICE);
+    return refusal({ error: "dinner.no_ranges" });
+  }
   const results: Array<{ index: number; reasons: string[] }> = [];
   for (const [index, item] of raw.entries()) {
     const reasons = await dinnerItemReasons(ctx, item);
@@ -437,7 +453,7 @@ async function suggestDinner(ctx: ToolContext, input: unknown): Promise<ToolResu
     grams: typeof item.grams === "number" ? item.grams : null,
     pieces: typeof item.pieces === "number" ? item.pieces : null,
   }));
-  const nutrients = await dinnerNutrients(ctx.deps, ctx.tx.day, items, await ctx.tx.loggedToday());
+  const nutrients = await dinnerNutrients(ctx.deps, ctx.tx.day, items, logged);
   ctx.dinner.checked += 1;
   ctx.dinner.best = closerProposal(ctx.dinner.best, { items, nutrients });
   const fits = nutrients.every((n) => distanceOutside(n) === 0);
