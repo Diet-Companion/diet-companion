@@ -108,4 +108,30 @@ describe("suggest a dinner in a message that also logs, on PostgreSQL", () => {
     expect(text).not.toContain("750 g");
     expect(text).not.toContain("does not fit");
   });
+
+  // cites: REQ-030/AC-008
+  it("still suggests when a refused log on a closed today comes first in the same message", async () => {
+    await plan.closeDay(TODAY, new Date(Date.UTC(2026, 11, 10, 10, 0)), async () => [
+      { nutrient: "calories", minimum: 900, maximum: 1100 },
+    ]);
+    const countBefore = (await pool.query("SELECT count(*)::int AS n FROM day_entries")).rows[0].n as number;
+    const app = setup([
+      ask(use("l", "log_entries", { entries: [{ meal: "lunch", product_id: riceId, grams: 600 }] })),
+      ask(use("o", "dinner_options", {})),
+      ask(use("d", "suggest_dinner", { items: [{ product_id: riceId, grams: 750 }] })),
+      say("Done."),
+    ]);
+    const res = await app.inject({
+      method: "POST",
+      url: "/assistant/messages",
+      headers: { "x-run-id": "run-2" },
+      payload: { text: "log my lunch and suggest a dinner" },
+    });
+    expect(res.statusCode).toBe(200);
+    const text = (res.json() as { text: string }).text;
+    expect(text).toContain("Dinner: Cooked rice, 750 g");
+    expect(text.toLowerCase()).toContain("closed");
+    const countAfter = (await pool.query("SELECT count(*)::int AS n FROM day_entries")).rows[0].n as number;
+    expect(countAfter).toBe(countBefore);
+  });
 });
