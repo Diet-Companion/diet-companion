@@ -10,7 +10,8 @@ import type { ConversationStore, StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction, type ShownDay, type UndoneReply } from "./message-transaction.js";
-import { dayTotals, savedEntriesBlock, showDayBlock } from "./reply-block.js";
+import { newDinnerState, type DinnerItem } from "./dinner.js";
+import { dayTotals, dinnerBlock, savedEntriesBlock, showDayBlock } from "./reply-block.js";
 import { runTool } from "./tools.js";
 
 /** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
@@ -111,7 +112,7 @@ async function undoLines(deps: PlanRouteDeps, undone: UndoneReply): Promise<stri
  * The reply of a message: the server's lines and day totals first when entries were saved or changed (REQ-026/AC-002,
  * REQ-027/AC-028) or an undo reversed a reply (`lead` and `showBlock`), then the answers to the questions about a day
  * (`asked`, REQ-030): each asked day once, in the order asked, read after the commit so it shows the day after any save
- * of the same message, then the server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then
+ * of the same message, then the kept suggested dinner (REQ-030/AC-007, AC-008), then the server's plain lines about a closed or later day (REQ-026/AC-012, AC-013, AC-015), then
  * the model's own words, such as a question about an item that was not saved. The entries are committed by now, so a
  * failure to build a block sends the other parts alone. `day` is the day the entries went to.
  */
@@ -122,6 +123,8 @@ async function replyText(
   showBlock: boolean,
   lead: readonly string[],
   asked: readonly ShownDay[],
+  suggested: readonly DinnerItem[] | undefined,
+  today: string,
   notices: readonly string[],
   modelText: string,
 ): Promise<string> {
@@ -136,6 +139,14 @@ async function replyText(
   for (const item of asked) {
     try {
       parts.push((await showDayBlock(deps, item.day, item.entries)).trim());
+    } catch {
+      // The model's words alone.
+    }
+  }
+  // The kept dinner is worked out again now, so it counts what this message just saved (REQ-030/AC-008).
+  if (suggested) {
+    try {
+      parts.push((await dinnerBlock(deps, today, suggested)).trim());
     } catch {
       // The model's words alone.
     }
@@ -244,6 +255,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const tx = new MessageTransaction(deps.messages, today, receivedAt);
     // The replies of today's conversation, oldest first: the only ones an undo may reverse (ADR-034/C-015, REQ-027/AC-017).
     tx.undoReplyIds = earlier.filter((turn) => turn.role === "assistant").map((turn) => turn.id);
+    // The dinner suggestions this message checked; nothing of them is stored (REQ-030/AC-007).
+    const dinner = newDinnerState();
     let result: LoopResult;
     let warnMonth: string | undefined;
     // The ids of the Owner message and the reply, reserved only when this message wrote something (ADR-034/C-014).
@@ -256,7 +269,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
           after: deps.after,
           maxToolCalls: deps.maxToolCalls,
           runId,
-          runTool: (name, input) => runTool({ deps, tx, lookup: deps.lookupProvider, runId }, name, input),
+          runTool: (name, input) => runTool({ deps, tx, lookup: deps.lookupProvider, runId, dinner }, name, input),
         },
         history,
         text,
@@ -308,6 +321,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       undoShown,
       lead,
       tx.shownDays,
+      dinner.best?.items,
+      today,
       tx.notices,
       result.text,
     );

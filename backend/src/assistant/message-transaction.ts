@@ -84,6 +84,8 @@ export class MessageTransaction {
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;
   private poisoned = false;
+  /** True once the open transaction gave this message today's log; a refused (closed) day never sets it. */
+  private todayOpened = false;
 
   /** `day` is today in the Owner's zone: the day entries go to when a call names none. */
   constructor(
@@ -118,7 +120,9 @@ export class MessageTransaction {
     this.entryDay = day;
     const handle = await this.open();
     try {
-      return { handle, tx: await handle.entries(day) };
+      const tx = await handle.entries(day);
+      if (day === this.day) this.todayOpened = true;
+      return { handle, tx };
     } catch (error) {
       if (this.savedProductIds.length > 0) this.poisoned = true;
       throw error;
@@ -216,6 +220,17 @@ export class MessageTransaction {
     this.savedProductIds.push(saved.id);
     this.undoRecords.push({ kind: "product_created", product_id: saved.id });
     return saved;
+  }
+
+  /**
+   * Today's log entries as this message's open transaction sees them, in day order, so food the message just saved,
+   * changed or undid counts (REQ-030/AC-008). Undefined when the message has no entry write on today's log: the committed
+   * log is then the whole truth. It opens no transaction, so a message that only asks writes nothing.
+   */
+  async loggedToday(): Promise<StoredEntry[] | undefined> {
+    if (this.session === undefined || !this.todayOpened) return undefined;
+    const { tx } = await this.entryTx(this.day);
+    return sortEntries((await tx.listCreated()).map((item) => item.entry));
   }
 
   /** True when this message wrote something that an undo could reverse, or undid a reply. */
