@@ -29,6 +29,7 @@ ADRs leave open. Where they differ, the accepted ADRs under `architecture/system
 | `npm run build` | Builds every package |
 | `npm test` | Runs every package's Vitest unit tests once and writes one JUnit report to `reports/unit.xml` |
 | `npm run test:file -- <path>` | Runs one unit test file |
+| `npm run test:integration` | Runs the database tests; needs `DATABASE_URL` |
 
 `npm test` must exit non-zero when a test fails, and must not need a database, a network or a secret.
 
@@ -40,6 +41,17 @@ ADRs leave open. Where they differ, the accepted ADRs under `architecture/system
 - **The provider is a seam.** label-reader takes the provider client as a parameter, and tests pass a
   fake. No test calls the real provider.
 - **Time, randomness and IDs** come through injected functions, so tests can fix them.
+
+## Database tests (`*.int.test.ts`)
+
+- **What they test:** code that depends on PostgreSQL itself: a store's queries, and what one request sees inside its
+  open transaction. The in-memory stores can't show either.
+- **When to write one:** for a new or changed PostgreSQL store, and when a change reads data that the same request or
+  message may have just written. Then cover the write followed by the read, and the same with the write refused.
+- **Setup:** next to the code, like unit tests. Each file creates a schema of its own in `DATABASE_URL`, runs the
+  migrations in it and drops it at the end. To test a whole request, pass the PostgreSQL stores to `buildApp()`.
+  `backend/src/assistant/suggest-dinner.int.test.ts` is an example.
+- **Where they run:** in CI's integration job, with a throwaway database. `npm test` leaves them out.
 
 ## API tests (`tests/api/`, S-QA-004)
 
