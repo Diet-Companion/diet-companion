@@ -553,9 +553,26 @@ async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<T
 const planBlocked = (ctx: ToolContext): boolean =>
   changeDone(ctx) || ctx.tx.savedIds.length > 0 || ctx.tx.entryDay !== undefined;
 
+/**
+ * The refusal of a day the plan tools may not plan, or undefined for today (R-013, ADR-044/C-003, REQ-028/AC-020, AC-026,
+ * AC-037). The day window is checked before the closed state: an earlier day, closed or not, and a day after tomorrow
+ * answer day_not_plannable (plan.day_out_of_range) and save nothing. Tomorrow is not planned by these tools yet.
+ */
+function planDayRefusal(ctx: ToolContext, offset: number): ToolResult | undefined {
+  if (offset === 0) return undefined;
+  if (offset === 1) return refusal({ error: "tool.input_invalid" });
+  ctx.tx.planOutcome = "day_not_plannable";
+  return refusal({ error: "plan.day_out_of_range", date: shiftDay(ctx.tx.day, offset) });
+}
+
 /** The items of a plan_today input when it fits the tool's schema, else undefined. */
 function readPlanItems(input: unknown): Array<{ meal: Meal; body: Record<string, unknown> }> | undefined {
-  if (!isRecord(input) || Object.keys(input).length !== 1 || !Array.isArray(input.items) || input.items.length === 0) {
+  if (
+    !isRecord(input) ||
+    Object.keys(input).some((key) => key !== "items" && key !== "day_offset") ||
+    !Array.isArray(input.items) ||
+    input.items.length === 0
+  ) {
     return undefined;
   }
   const out: Array<{ meal: Meal; body: Record<string, unknown> }> = [];
@@ -587,7 +604,14 @@ function nutrientAnswer(nutrients: readonly NutrientResult[]) {
  * sign escaped (ADR-044/C-006). With no open meal nothing is left to plan.
  */
 async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult> {
-  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  const given = hasNoInput(input) ? {} : input;
+  if (!isRecord(given) || Object.keys(given).some((key) => key !== "day_offset")) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const offset = readOffset(given);
+  if (offset === undefined) return refusal({ error: "tool.input_invalid" });
+  const outOfWindow = planDayRefusal(ctx, offset);
+  if (outOfWindow) return outOfWindow;
   if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
   const state = await readPlanState(ctx.deps, ctx.tx.day);
   if (state.closed) {
@@ -646,6 +670,10 @@ async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult
 async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const raw = readPlanItems(input);
   if (!raw) return refusal({ error: "tool.input_invalid" });
+  const offset = readOffset(input as Record<string, unknown>);
+  if (offset === undefined) return refusal({ error: "tool.input_invalid" });
+  const outOfWindow = planDayRefusal(ctx, offset);
+  if (outOfWindow) return outOfWindow;
   if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
   if (ctx.tx.planChecked >= MAX_PLAN_PROPOSALS) return refusal({ error: "plan.limit_reached" });
   let tx: PlanTx;

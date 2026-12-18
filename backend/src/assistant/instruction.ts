@@ -178,13 +178,13 @@ export const ASSISTANT_TOOLS: readonly object[] = [
   {
     name: "plan_options",
     description:
-      "Get what you need to plan today. Reads only. Takes no input. The result lists the open meals: the meals of today with no logged and no planned entry, which are the ones you plan. It also says, for each nutrient with a range, how much today's logged food and the plans already kept leave to the minimum and to the maximum, and a data block with every selectable product: id, name, calories, protein and fat per 100 g, and piece weight (null when it has none, so count it in grams). With no open meal nothing is left to plan. An error comes back with its code: day.closed, change.one_per_message or tool.input_invalid.",
-    input_schema: { type: "object", properties: {}, additionalProperties: false },
+      "Get what you need to plan today. Reads only. The only input is the optional day_offset (0 today, the default; -1 yesterday): only today can be planned here, and any other day comes back as plan.day_out_of_range. The result lists the open meals: the meals of today with no logged and no planned entry, which are the ones you plan. It also says, for each nutrient with a range, how much today's logged food and the plans already kept leave to the minimum and to the maximum, and a data block with every selectable product: id, name, calories, protein and fat per 100 g, and piece weight (null when it has none, so count it in grams). With no open meal nothing is left to plan. An error comes back with its code: plan.day_out_of_range, day.closed, change.one_per_message or tool.input_invalid.",
+    input_schema: { type: "object", properties: { day_offset: DAY_OFFSET }, additionalProperties: false },
   },
   {
     name: "plan_today",
     description:
-      "Plan today's open meals. Give items: each a meal that plan_options listed as open, a product id from plan_options and an amount, grams or pieces, a whole number of 1 or more, with at least one item for every open meal. The app adds the items to what is already logged or planned today. If every total is inside its range it saves the whole plan; otherwise it saves nothing and comes back as plan.no_fit with, per nutrient, whether the day would be below, inside or above its range and by how much, so you can propose another plan. At most 5 proposals are checked in a message: after that it comes back as plan.limit_reached. An error comes back with its code: plan.invalid (with the refused items and meals and their reasons, such as meal_not_open, meal_missing or piece_without_weight), plan.no_fit, plan.maximum_reached (a logged total already reaches a range maximum, so nothing can be planned), plan.limit_reached, day.closed, change.one_per_message or tool.input_invalid. It plans once per message and not in a message that also logs.",
+      "Plan today's open meals. Give items: each a meal that plan_options listed as open, a product id from plan_options and an amount, grams or pieces, a whole number of 1 or more, with at least one item for every open meal. The app adds the items to what is already logged or planned today. If every total is inside its range it saves the whole plan; otherwise it saves nothing and comes back as plan.no_fit with, per nutrient, whether the day would be below, inside or above its range and by how much, so you can propose another plan. At most 5 proposals are checked in a message: after that it comes back as plan.limit_reached. An error comes back with its code: plan.invalid (with the refused items and meals and their reasons, such as meal_not_open, meal_missing or piece_without_weight), plan.no_fit, plan.maximum_reached (a logged total already reaches a range maximum, so nothing can be planned), plan.limit_reached, plan.day_out_of_range (only today can be planned here: any other day, named with the optional day_offset, saves nothing), day.closed, change.one_per_message or tool.input_invalid. It plans once per message and not in a message that also logs.",
     input_schema: {
       type: "object",
       properties: {
@@ -203,6 +203,7 @@ export const ASSISTANT_TOOLS: readonly object[] = [
             additionalProperties: false,
           },
         },
+        day_offset: DAY_OFFSET,
       },
       required: ["items"],
       additionalProperties: false,
