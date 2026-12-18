@@ -40,6 +40,19 @@ export class PostgresMessageStore implements MessageStore {
     return readMemories(this.pool);
   }
 
+  async editMemory(id: string, text: string, at: Date): Promise<StoredMemory | undefined> {
+    const changed = await this.pool.query<StoredMemory>(
+      "UPDATE memories SET text = $2::text, updated_at = $3 WHERE id = $1::text RETURNING id, text, origin, created_at",
+      [id, text, at],
+    );
+    return changed.rows[0];
+  }
+
+  async removeMemory(id: string): Promise<boolean> {
+    const gone = await this.pool.query("DELETE FROM memories WHERE id = $1::text", [id]);
+    return (gone.rowCount ?? 0) > 0;
+  }
+
   async run<T>(day: string, at: Date, work: (handle: MessageHandle) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {

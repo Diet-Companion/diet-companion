@@ -48,6 +48,21 @@ export class InMemoryMessageStore implements MessageStore {
     return [...this.memories];
   }
 
+  async editMemory(id: string, text: string, _at: Date): Promise<StoredMemory | undefined> {
+    const found = this.memories.find((item) => item.id === id);
+    if (!found) return undefined;
+    const changed: StoredMemory = { ...found, text };
+    this.memories = this.memories.map((item) => (item === found ? changed : item));
+    return changed;
+  }
+
+  async removeMemory(id: string): Promise<boolean> {
+    const found = this.memories.find((item) => item.id === id);
+    if (!found) return false;
+    this.memories = this.memories.filter((item) => item !== found);
+    return true;
+  }
+
   /** Puts a memory in the store as an earlier conversation would have left it. For tests and seeding only. */
   seedMemory(text: string, at: Date, origin: StoredMemory["origin"] = "stated"): StoredMemory {
     const memory: StoredMemory = { id: this.newId(), text, origin, created_at: at };

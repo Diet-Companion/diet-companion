@@ -19,6 +19,8 @@ import { PlanScreen } from "./PlanScreen";
 import { createPlanApi } from "./planApi";
 import { PlanningNotesScreen } from "./PlanningNotesScreen";
 import { createPlanningNotesApi } from "./planningNotesApi";
+import { MemoriesScreen } from "./MemoriesScreen";
+import { createMemoriesApi } from "./memoriesApi";
 import { ShoppingPlanScreen } from "./ShoppingPlanScreen";
 import { createShoppingApi } from "./shoppingApi";
 import { TargetsScreen } from "./TargetsScreen";
@@ -613,6 +615,10 @@ export function App(props: AppProps = {}) {
     () => createPlanningNotesApi(props.fetchFn ?? defaultFetch, props.newRunId ?? defaultRunId),
     [props.fetchFn, props.newRunId],
   );
+  const memoriesApi = useMemo(
+    () => createMemoriesApi(props.fetchFn ?? defaultFetch, props.newRunId ?? defaultRunId),
+    [props.fetchFn, props.newRunId],
+  );
   const assistantDeps = useMemo(
     () => ({
       assistant: createAssistantApi(props.fetchFn ?? defaultFetch, props.newRunId ?? defaultRunId),
@@ -633,6 +639,8 @@ export function App(props: AppProps = {}) {
   const [shoppingOpen, setShoppingOpen] = useState(false);
   // The planning notes page (REQ-023) sits on top of the other screens while it is open.
   const [notesOpen, setNotesOpen] = useState(false);
+  // The memory page (REQ-032) sits on top of the other screens while it is open.
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
   // The assistant chat screen (REQ-033) sits on top of the other screens while it is open.
   const [assistantOpen, setAssistantOpen] = useState(false);
   // The add-by-lookup screen (REQ-004) sits on top of the product screens while it is open.
@@ -947,6 +955,17 @@ export function App(props: AppProps = {}) {
             setScreen({ name: "login", error: null });
           }}
         />
+      ) : memoriesOpen ? (
+        <MemoriesScreen
+          api={memoriesApi}
+          onBack={() => setMemoriesOpen(false)}
+          onUnauthorized={() => {
+            clearSignedIn(storage);
+            setMemoriesOpen(false);
+            setDishScreen(null);
+            setScreen({ name: "login", error: null });
+          }}
+        />
       ) : assistantOpen ? (
         <AssistantScreen
           deps={assistantDeps}
@@ -1019,6 +1038,7 @@ export function App(props: AppProps = {}) {
       !logOpen &&
       !shoppingOpen &&
       !notesOpen &&
+      !memoriesOpen &&
       !assistantOpen &&
       !lookupOpen &&
       !dishScreen &&
@@ -1048,6 +1068,9 @@ export function App(props: AppProps = {}) {
             onClick={() => setNotesOpen(true)}
           >
             Planning notes
+          </button>
+          <button type="button" className="big-button" data-testid="open-memories" onClick={() => setMemoriesOpen(true)}>
+            Memories
           </button>
           <button type="button" className="big-button" data-testid="open-assistant" onClick={() => setAssistantOpen(true)}>
             Assistant

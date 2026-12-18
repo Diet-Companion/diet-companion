@@ -6,6 +6,7 @@ import { InMemoryConversationStore, type ConversationStore } from "./assistant/c
 import { InMemoryMessageStore } from "./assistant/in-memory-message-store.js";
 import { DEFAULT_MAX_TOOL_CALLS, realAfter, type After } from "./assistant/loop.js";
 import type { MessageStore } from "./assistant/message-store.js";
+import { registerMemoryRoutes } from "./assistant/memories.js";
 import { registerAssistantRoutes } from "./assistant/messages.js";
 import { createAuth, type AuthDeps } from "./auth/auth.js";
 import { registerBalanceRoutes } from "./balance.js";
@@ -239,6 +240,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     timeZone,
     shopOrder,
   });
+  const messages =
+    options.messageStore ??
+    new InMemoryMessageStore(plans, baseProducts instanceof InMemoryProductStore ? baseProducts : undefined);
   // IF-001@2.3.0 sendAssistantMessage (REQ-029, ADR-044): the conversation loop and its tools, in memory in slice 1b.
   registerAssistantRoutes(app, {
     ...planDeps,
@@ -250,10 +254,10 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     spend: options.spendMeter,
     lookupProvider: options.lookupProvider,
     notes,
-    messages:
-      options.messageStore ??
-      new InMemoryMessageStore(plans, baseProducts instanceof InMemoryProductStore ? baseProducts : undefined),
+    messages,
   });
+  // IF-001@2.6.0 listMemories, editMemory and deleteMemory (REQ-032/AC-010 to AC-012, ADR-036).
+  registerMemoryRoutes(app, { messages, isOwner, clock: options.clock });
 
   return app;
 }
