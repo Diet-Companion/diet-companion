@@ -28,17 +28,26 @@ env:
   STATUS_CONTEXT: staff/ready-gate
   PR: ${{ github.event.pull_request.number || github.event.issue.number }}
 
-# The latest event per PR wins; an older run's status would be stale anyway.
+# One run per PR at a time. Only events the job acts on join the PR's group: a comment by any other bot
+# (the Developer's own, for example) gets a group of its own, so it can't cancel the PR's run and leave
+# the head with no status. A new push cancels an older run, whose status would be stale. A comment never
+# cancels: it waits for the running check, then checks again.
 concurrency:
   group: >-
-    ${{ (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
+    ${{ (github.event_name == 'pull_request_target' ||
+         (github.event.issue.pull_request &&
+          (github.event.comment.user.type == 'User' || github.event.comment.user.login == 'diet-companion-reviewer[bot]')))
         && format('staff-ready-gate-{0}', github.event.pull_request.number || github.event.issue.number)
         || format('staff-ready-gate-noop-{0}', github.run_id) }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
   ready-gate:
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    # The same filter as the concurrency group; the step below still checks that a User is an operator.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.user.type == 'User' || github.event.comment.user.login == 'diet-companion-reviewer[bot]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
