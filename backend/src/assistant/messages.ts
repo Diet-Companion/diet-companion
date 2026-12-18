@@ -11,7 +11,7 @@ import { runLoop, type After, type FailureReason, type LoopResult } from "./loop
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction, type ShownDay, type UndoneReply } from "./message-transaction.js";
 import { newDinnerState, type DinnerItem } from "./dinner.js";
-import { dayTotals, dinnerBlock, savedEntriesBlock, showDayBlock } from "./reply-block.js";
+import { dayTotals, dinnerBlock, plannedBlock, savedEntriesBlock, showDayBlock } from "./reply-block.js";
 import { runTool } from "./tools.js";
 
 /** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
@@ -162,9 +162,11 @@ async function replyText(
 function replyOutcome(tx: MessageTransaction): string {
   if (tx.changedId !== undefined) return "changed";
   if (tx.undone !== undefined) return tx.undone.outcome;
+  if (tx.plannedIds.length > 0) return "planned";
   if (tx.savedIds.length > 0 || tx.savedProductIds.length > 0) return "saved";
   if (tx.undoRefusal !== undefined) return tx.undoRefusal;
   if (tx.changeRefusal !== undefined) return tx.changeRefusal;
+  if (tx.planOutcome !== undefined) return tx.planOutcome;
   return tx.redoRefused ? "redo_unsupported" : "answered";
 }
 
@@ -331,8 +333,21 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       tx.changeRefusal === "day_closed" ||
       tx.undoRefusal === "day_closed" ||
       undone?.day !== undefined;
-    const screenRef = pointsToLog ? `log:${loggedDay}` : null;
+    const planned = tx.plannedIds.length > 0;
+    const screenRef = pointsToLog ? `log:${loggedDay}` : planned ? `plan:${today}` : null;
     const lead = undone ? await undoLines(deps, undone) : [];
+    // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
+    // read them leaves the block out and the model's words alone.
+    let plannedTotals: DayResult | null = null;
+    if (planned) {
+      try {
+        const block = await plannedBlock(deps, today, tx.plannedIds);
+        lead.push(block.text);
+        plannedTotals = block.result;
+      } catch {
+        plannedTotals = null;
+      }
+    }
     // A question about a day is answered from the stored data, read now, after the commit (REQ-030).
     const answer = await replyText(
       deps,
@@ -346,7 +361,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       tx.notices,
       result.text,
     );
-    let totals: DayResult | null = null;
+    let totals: DayResult | null = plannedTotals;
     if (changedId !== undefined || undoShown) {
       try {
         totals = await dayTotals(deps, loggedDay);
@@ -380,7 +395,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       changed_entry_id: changedId ?? null,
       removed_entry_ids: undone?.removed ?? [],
       already_gone_entry_ids: undone?.alreadyGone ?? [],
-      saved_entry_ids: tx.savedIds,
+      saved_entry_ids: planned ? tx.plannedIds : tx.savedIds,
       totals,
     });
   });

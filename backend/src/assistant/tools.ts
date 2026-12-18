@@ -1,5 +1,7 @@
 import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
-import { DayClosedError, isMeal, type Meal } from "../plan-store.js";
+import { DayClosedError, isMeal, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
+import type { NutrientResult } from "../totals.js";
+import { MAX_PLAN_PROPOSALS, maximumsReached, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
 import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
@@ -137,7 +139,7 @@ const undoTried = (ctx: ToolContext): boolean => ctx.tx.undone !== undefined || 
  * undid a reply logs and adds nothing more, and one that logged changes or undoes nothing.
  */
 const changeDone = (ctx: ToolContext): boolean =>
-  ctx.tx.changedId !== undefined || ctx.tx.changeAmbiguous || undoTried(ctx);
+  ctx.tx.changedId !== undefined || ctx.tx.changeAmbiguous || undoTried(ctx) || ctx.tx.plannedIds.length > 0;
 
 /** find_products (read only): the names go to the model inside a delimited data block (ADR-044/C-006). */
 async function findProducts(ctx: ToolContext, input: unknown): Promise<ToolResult> {
@@ -248,7 +250,11 @@ async function changeEntry(ctx: ToolContext, input: unknown): Promise<ToolResult
  */
 async function undoLast(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
-  const wrote = ctx.tx.savedIds.length > 0 || ctx.tx.savedProductIds.length > 0 || ctx.tx.changeRefusal !== undefined;
+  const wrote =
+    ctx.tx.savedIds.length > 0 ||
+    ctx.tx.savedProductIds.length > 0 ||
+    ctx.tx.changeRefusal !== undefined ||
+    ctx.tx.plannedIds.length > 0;
   if (changeDone(ctx) || wrote) return refusal({ error: "change.one_per_message" });
   let answer: Awaited<ReturnType<MessageTransaction["undoLast"]>>;
   try {
@@ -543,6 +549,167 @@ async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<T
   }
 }
 
+/** True when this message may not plan: it already logged, changed, undid or planned, or used its log session. */
+const planBlocked = (ctx: ToolContext): boolean =>
+  changeDone(ctx) || ctx.tx.savedIds.length > 0 || ctx.tx.entryDay !== undefined;
+
+/** The items of a plan_today input when it fits the tool's schema, else undefined. */
+function readPlanItems(input: unknown): Array<{ meal: Meal; body: Record<string, unknown> }> | undefined {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || !Array.isArray(input.items) || input.items.length === 0) {
+    return undefined;
+  }
+  const out: Array<{ meal: Meal; body: Record<string, unknown> }> = [];
+  for (const item of input.items as unknown[]) {
+    if (!isRecord(item) || Object.keys(item).some((key) => !ENTRY_KEYS.includes(key))) return undefined;
+    const meal: unknown = item.meal;
+    if (!isMeal(meal) || typeof item.product_id !== "string") return undefined;
+    if (item.grams !== undefined && typeof item.grams !== "number") return undefined;
+    if (item.pieces !== undefined && typeof item.pieces !== "number") return undefined;
+    out.push({ meal, body: item });
+  }
+  return out;
+}
+
+/** The server's per-nutrient answer to a checked plan: below, inside or above its range, and by how much. */
+function nutrientAnswer(nutrients: readonly NutrientResult[]) {
+  return nutrients.map((n) => ({
+    nutrient: n.nutrient,
+    unit: n.unit,
+    status: n.status === "no_range" ? "no_range" : n.status === "yellow" ? "below" : n.status === "red" ? "above" : "inside",
+    by: distanceOutside(n),
+  }));
+}
+
+/**
+ * plan_options (REQ-028/AC-017, AC-024, AC-025, read only): what the model needs to plan today. The meals with no logged
+ * and no planned entry, how much the day so far (logged entries and the plans of unlogged meals) leaves to each range
+ * minimum and maximum (never below 0), and every selectable product inside a delimited data block with every less-than
+ * sign escaped (ADR-044/C-006). With no open meal nothing is left to plan.
+ */
+async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
+  const state = await readPlanState(ctx.deps, ctx.tx.day);
+  if (state.closed) {
+    ctx.tx.planOutcome = "day_closed";
+    return refusal({ error: "day.closed", date: ctx.tx.day });
+  }
+  if (state.open.length === 0) {
+    ctx.tx.planOutcome = "nothing_left_to_plan";
+    return result({ open_meals: [], note: "Every meal of today is logged or planned. Nothing is left to plan." });
+  }
+  const reached = await maximumsReached(ctx.deps, ctx.tx.day, state);
+  if (reached.length > 0) {
+    ctx.tx.planOutcome = "no_plan_fits";
+    return result({
+      open_meals: state.open,
+      maximum_reached: reached,
+      note: "A maximum is already reached or exceeded. Nothing can be planned.",
+    });
+  }
+  const nutrients = (await resultOf(ctx.deps, ctx.tx.day, state.base)).nutrients;
+  const left = nutrients.flatMap((n) =>
+    n.minimum === null || n.maximum === null
+      ? []
+      : [
+          {
+            nutrient: n.nutrient,
+            unit: n.unit,
+            to_minimum: Math.max(0, n.minimum - n.total),
+            to_maximum: Math.max(0, n.maximum - n.total),
+          },
+        ],
+  );
+  const products = (await ctx.deps.products.listByState("selectable")).map(({ product }) => ({
+    id: product.id,
+    name: product.name,
+    calories: product.calories,
+    protein: product.protein,
+    fat: product.fat,
+    piece_weight: product.piece_weight ?? null,
+  }));
+  const data = JSON.stringify(products).replaceAll("<", "&lt;");
+  return {
+    content: `${JSON.stringify({ open_meals: state.open, left_today: left })}<data kind="products">${data}</data>`,
+    isError: false,
+  };
+}
+
+/**
+ * plan_today (REQ-028/AC-017, AC-022, AC-024, AC-025, AC-031): the model proposes products with amounts for the open
+ * meals and the app checks them. Open meals are read in the message's own plan transaction. With no open meal nothing is
+ * saved (nothing_left_to_plan). A proposal is refused with its reasons when it names a meal that is not open, leaves an
+ * open meal empty or holds a refused item. Otherwise the day's totals, with every logged entry, the plans kept and the
+ * proposal, are compared with the ranges (R-012): inside every range the whole plan is saved, else nothing is saved
+ * (no_plan_fits) and the model may try again, at most MAX_PLAN_PROPOSALS times. A closed today saves nothing.
+ */
+async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const raw = readPlanItems(input);
+  if (!raw) return refusal({ error: "tool.input_invalid" });
+  if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
+  if (ctx.tx.planChecked >= MAX_PLAN_PROPOSALS) return refusal({ error: "plan.limit_reached" });
+  let tx: PlanTx;
+  try {
+    tx = (await ctx.tx.planTx()).tx;
+  } catch (error) {
+    if (error instanceof DayClosedError) {
+      ctx.tx.planOutcome = "day_closed";
+      return refusal({ error: "day.closed", date: ctx.tx.day });
+    }
+    if (error instanceof OneDayPerMessageError) return refusal({ error: "change.one_per_message" });
+    throw new SaveFailedError("a save failed");
+  }
+  const state = await readPlanStateIn(tx);
+  if (state.open.length === 0) {
+    ctx.tx.planOutcome = "nothing_left_to_plan";
+    return result({ open_meals: [], note: "Every meal of today is logged or planned. Nothing was saved." });
+  }
+  // R-035: a logged total at or over a maximum saves no plan entry.
+  const reached = await maximumsReached(ctx.deps, ctx.tx.day, state);
+  if (reached.length > 0) {
+    ctx.tx.planOutcome = "no_plan_fits";
+    return refusal({ error: "plan.maximum_reached", nutrients: reached });
+  }
+  const problems: Array<{ index?: number; meal?: string; reasons: string[] }> = [];
+  for (const [index, entry] of raw.entries()) {
+    const reasons = await dinnerItemReasons(ctx, entry.body);
+    if (!state.open.includes(entry.meal)) reasons.push("meal_not_open");
+    if (reasons.length > 0) problems.push({ index, reasons });
+  }
+  for (const meal of state.open) {
+    if (!raw.some((entry) => entry.meal === meal)) problems.push({ meal, reasons: ["meal_missing"] });
+  }
+  if (problems.length > 0) return refusal({ error: "plan.invalid", results: problems });
+  const proposed: StoredEntry[] = raw.map((entry, index) => ({
+    id: `proposed-${index + 1}`,
+    meal: entry.meal,
+    position: index + 1,
+    product_id: entry.body.product_id as string,
+    dish_id: null,
+    grams: typeof entry.body.grams === "number" ? entry.body.grams : null,
+    pieces: typeof entry.body.pieces === "number" ? entry.body.pieces : null,
+    from_dish_id: null,
+  }));
+  const nutrients = (await resultOf(ctx.deps, ctx.tx.day, [...state.base, ...proposed])).nutrients;
+  ctx.tx.planChecked += 1;
+  const left = MAX_PLAN_PROPOSALS - ctx.tx.planChecked;
+  if (!nutrients.every((n) => distanceOutside(n) === 0)) {
+    ctx.tx.planOutcome = "no_plan_fits";
+    return refusal({ error: "plan.no_fit", nutrients: nutrientAnswer(nutrients), proposals_left: left });
+  }
+  const saved: Array<{ index: number; saved_entry_id: string }> = [];
+  try {
+    for (const [index, entry] of raw.entries()) {
+      saved.push({ index, saved_entry_id: (await ctx.tx.addPlanEntry(ctx.deps, entry.body, entry.meal)).id });
+    }
+  } catch {
+    // The proposal was checked, so a failure here is a save failure and the message saves nothing.
+    throw new SaveFailedError("a save failed");
+  }
+  ctx.tx.planOutcome = undefined;
+  return result({ planned: saved, nutrients: nutrientAnswer(nutrients) });
+}
+
 /** Runs one tool by its fixed name. An unknown name or an input that does not fit the schema is an error result. */
 export async function runTool(ctx: ToolContext, name: unknown, input: unknown): Promise<ToolResult> {
   if (name === "find_products") return findProducts(ctx, input);
@@ -554,6 +721,8 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "show_day") return showDay(ctx, input);
   if (name === "dinner_options") return dinnerOptions(ctx, input);
   if (name === "suggest_dinner") return suggestDinner(ctx, input);
+  if (name === "plan_options") return planOptions(ctx, input);
+  if (name === "plan_today") return planToday(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }

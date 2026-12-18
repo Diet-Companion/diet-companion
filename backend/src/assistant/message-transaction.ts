@@ -80,6 +80,13 @@ export class MessageTransaction {
    * request; the server writes the lines after the commit. It writes nothing and opens no store handle.
    */
   readonly shownDays: ShownDay[] = [];
+  /** The ids of the plan entries of today that this message saved (REQ-028). A message that plans logs and undoes nothing. */
+  readonly plannedIds: string[] = [];
+  /** Why the planning tools saved nothing, when they answered one of these outcomes (REQ-028, IF-001 AssistantOutcome). */
+  planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | undefined;
+  /** How many proposed plans plan_today has checked in this message. */
+  planChecked = 0;
+  private planOpened = false;
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;
@@ -116,6 +123,8 @@ export class MessageTransaction {
    * rolls the whole message back at commit (ADR-046/C-016).
    */
   private async entryTx(day: string): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+    // The message's one entry session acts on plan rows once planning has opened it: a message never mixes kinds.
+    if (this.planOpened) throw new OneDayPerMessageError();
     if (this.entryDay !== undefined && this.entryDay !== day) throw new OneDayPerMessageError();
     this.entryDay = day;
     const handle = await this.open();
@@ -127,6 +136,36 @@ export class MessageTransaction {
       if (this.savedProductIds.length > 0) this.poisoned = true;
       throw error;
     }
+  }
+
+  /**
+   * The plan entry operations of today, for planning (REQ-028). The day is locked and checked on the first call: a closed
+   * day throws DayClosedError. It throws OneDayPerMessageError when the message already used its log session, so one
+   * message never mixes log and plan rows. Reads through `tx.list(meal, kind)` see this transaction.
+   */
+  async planTx(): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+    if (this.entryDay !== undefined) throw new OneDayPerMessageError();
+    this.planOpened = true;
+    const handle = await this.open();
+    try {
+      return { handle, tx: await handle.entries(this.day, "plan") };
+    } catch (error) {
+      if (this.savedProductIds.length > 0) this.poisoned = true;
+      throw error;
+    }
+  }
+
+  /**
+   * Saves one plan entry of today through the work function of addPlanEntry, with its assistant_marks row in the same
+   * transaction (ADR-034/C-016). No undo record is written: undo reverses log rows only. Throws DayClosedError,
+   * OneDayPerMessageError, EntryRefused or a store error.
+   */
+  async addPlanEntry(deps: PlanRouteDeps, body: Record<string, unknown>, meal: Meal): Promise<StoredEntry> {
+    const { handle, tx } = await this.planTx();
+    const saved = await addEntryWork(deps, body, meal, tx);
+    await handle.markEntry(saved.id);
+    this.plannedIds.push(saved.id);
+    return saved;
   }
 
   /**
