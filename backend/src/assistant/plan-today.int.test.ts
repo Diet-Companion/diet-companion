@@ -84,7 +84,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query("TRUNCATE day_entries, days, conversations, messages CASCADE");
+  // The undo rows have no foreign key, so they are not cleared with the messages: clear them, or a count sees earlier tests.
+  await pool.query("TRUNCATE day_entries, days, conversations, messages, assistant_undo, assistant_marks CASCADE");
   await pool.query("TRUNCATE target_ranges CASCADE");
   await new PostgresTargetStore(pool).save({
     nutrient: "calories",
