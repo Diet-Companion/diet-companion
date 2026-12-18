@@ -17,7 +17,20 @@ export type UndoRecord =
       entry_kind: "plan";
     }
   | { kind: "product_created"; product_id: string }
+  /** A memory this reply saved; the undo deletes it (ADR-036/C-003). */
+  | { kind: "memory_created"; memory_id: string }
   | { kind: "undid"; reply_id: string };
+
+/** The largest text of one memory: a starting value, as no source states it yet (ADR-036, A-129). */
+export const MAX_MEMORY_TEXT = 500;
+
+/** One memory as stored (ADR-036/C-001, IF-001@2.6.0 Memory). */
+export interface StoredMemory {
+  id: string;
+  text: string;
+  origin: "stated" | "noticed";
+  created_at: Date;
+}
 
 /** One stored undo row: the reply it belongs to, its place in the reply, and the record. */
 export interface UndoRow {
@@ -71,10 +84,18 @@ export interface MessageHandle {
    * false when it was already deleted, was replaced by a newer version, or is unknown: it is then left as it is.
    */
   softDeleteProduct(id: string, at: Date): Promise<boolean>;
+  /** Saves a stated memory in the same transaction (ADR-036/C-003). The row goes with the transaction on a rollback. */
+  saveMemory(text: string, at: Date): Promise<StoredMemory>;
+  /** Every memory as this transaction sees it, oldest first, so one this message just saved counts. */
+  listMemories(): Promise<StoredMemory[]>;
+  /** Deletes a memory; true when it was there. Used by an undo (ADR-036/C-003). */
+  deleteMemory(id: string): Promise<boolean>;
 }
 
 /** Storage seam of the message transaction (ADR-046/C-015, C-017). */
 export interface MessageStore {
   /** Runs `work` on one transaction: when it returns, everything commits; when it throws, nothing is saved. */
   run<T>(day: string, at: Date, work: (handle: MessageHandle) => Promise<T>): Promise<T>;
+  /** Every committed memory, oldest first, read outside any message transaction. */
+  listMemories(): Promise<StoredMemory[]>;
 }

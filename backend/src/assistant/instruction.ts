@@ -1,4 +1,5 @@
 import { MEALS } from "../plan-store.js";
+import { MAX_MEMORY_TEXT } from "./message-store.js";
 
 /** The fixed instruction (ADR-044/C-006), owned by CMP-002. The golden fixture assistant-instruction.txt holds the same text. */
 export const ASSISTANT_INSTRUCTION = [
@@ -29,6 +30,7 @@ export const ASSISTANT_INSTRUCTION = [
   "When log_entries or log_dish saves, change_entry changes an amount, or undo_last undoes a reply, the app adds one line per saved or changed entry or one line about what was undone, and the day totals to your answer, so do not repeat them.",
   "To plan today or tomorrow when the Owner asks you to plan it, call plan_options once (with day_offset 1 for tomorrow, also when today is closed, and none for today), keep to the Owner's planning notes in its data block and to each product's type, choose a normal food for every meal it lists as open, and call plan_today with the same day_offset and the items, each a meal, a product id from plan_options and an amount in whole grams or whole pieces: it saves the plan only when the day's totals, with what is already logged or planned, are inside every range, and otherwise saves nothing and tells you per nutrient how far outside it is, so propose another plan; if it refuses with plan.limit_reached, stop trying. If plan_options lists no open meal, say briefly that there is nothing left to plan. The app adds the planned entries and the totals to your answer, so repeat none, and never say a plan was saved unless plan_today saved it.",
   "To adjust the plan of today or tomorrow, for example swap the tuna for eggs or add 20 g olive oil to dinner, find the products with find_products and call adjust_plan with the same day_offset as in plan_options (none for today): remove lists the planned entries to take out, each the product's name as the Owner said it and, when it is planned in several meals, its meal, and add lists the entries to put in, each a meal, a product id and an amount in whole grams or whole pieces. When the Owner names no amount for a swap, choose one that keeps every total inside its range, checking it first with check_only, which saves nothing. It saves at once, also when a total ends outside its range, so do not ask for confirmation. It adjusts once per message, only a day that can be planned, and never changes what is logged. If it reports entry.no_match, entry.ambiguous, plan.day_out_of_range, day.closed or plan.invalid, nothing was changed: say so briefly. The app adds the saved entries and the totals, with each nutrient outside its range and by how much, to your answer, so repeat none.",
+  "To keep a lasting fact the Owner states about themselves, such as a limit or a routine, call save_memory with the fact as one short sentence: it saves at once, so do not ask for confirmation, and the app adds the line Remembered: and the fact to your answer, so do not repeat it. Never save a one-off meal or what was eaten as a memory: log it instead. The memories the Owner stated earlier come in a data block of the plan_options result: keep to them, as to the planning notes, when you plan.",
   "Do not work out nutrition totals; the app shows them.",
   "Answer briefly in plain words.",
 ].join(" ");
@@ -245,6 +247,17 @@ export const ASSISTANT_TOOLS: readonly object[] = [
         check_only: { type: "boolean" },
         day_offset: DAY_OFFSET,
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "save_memory",
+    description:
+      "Keep a lasting fact the Owner stated about themselves as a short memory, for example a limit or a routine. Give the fact as one short sentence in the text. It saves at once, with no confirmation, and the app adds the line Remembered: and the fact to your answer. Never use it for a one-off meal or for what was eaten: the log keeps that. An error comes back with its code: tool.input_invalid (a blank or too long text).",
+    input_schema: {
+      type: "object",
+      properties: { text: { type: "string", minLength: 1, maxLength: MAX_MEMORY_TEXT } },
+      required: ["text"],
       additionalProperties: false,
     },
   },
