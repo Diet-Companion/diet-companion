@@ -1,5 +1,5 @@
 import type pg from "pg";
-import type { PlanTx } from "../plan-store.js";
+import type { EntryKind, PlanTx } from "../plan-store.js";
 import type { PostgresPlanStore } from "../postgres-plan-store.js";
 import { removePlanEntriesOfProduct } from "../postgres-shopping-plan-store.js";
 import type { PostgresProductStore } from "../postgres-store.js";
@@ -32,8 +32,8 @@ export class PostgresMessageStore implements MessageStore {
       await client.query("BEGIN");
       let entries: Promise<PlanTx> | undefined;
       const handle: MessageHandle = {
-        entries: (forDay = day) => {
-          entries ??= this.plans.lockDay(client, forDay, at).then(() => this.plans.tx(client, forDay, at, "log"));
+        entries: (forDay = day, kind: EntryKind = "log") => {
+          entries ??= this.plans.lockDay(client, forDay, at).then(() => this.plans.tx(client, forDay, at, kind));
           return entries;
         },
         markEntry: async (entryId) => {

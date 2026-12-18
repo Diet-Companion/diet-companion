@@ -1,9 +1,10 @@
-import type { PlanTx } from "../plan-store.js";
+import type { EntryKind, PlanTx } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
 
 /** The inverse of one write of a reply, as assistant_undo keeps it (ADR-034/C-014). `undid` marks a reply as undone. */
 export type UndoRecord =
-  | { kind: "entry_created"; day: string; entry_id: string }
+  /** `entry_kind` is "plan" for a planned entry (REQ-028); absent for a log entry. */
+  | { kind: "entry_created"; day: string; entry_id: string; entry_kind?: "plan" }
   | { kind: "amount_changed"; day: string; entry_id: string; grams: number | null; pieces: number | null }
   | { kind: "product_created"; product_id: string }
   | { kind: "undid"; reply_id: string };
@@ -31,9 +32,10 @@ export interface MessageHandle {
   /**
    * The entry operations of a day's log: the day given, else the day the run was opened for. The day is locked and
    * checked on the first call: a closed day throws DayClosedError. Only this call reads the day (ADR-046/C-016).
-   * A message uses one day: the caller never asks for a second day after the first call.
+   * A message uses one day: the caller never asks for a second day after the first call. `kind` is the kind of rows the
+   * operations act on, log by default; the first call fixes it for the message, so the caller never mixes kinds.
    */
-  entries(day?: string): Promise<PlanTx>;
+  entries(day?: string, kind?: EntryKind): Promise<PlanTx>;
   /**
    * Adds the assistant_marks row of an entry this handle saved, in the same transaction (ADR-034/C-013, C-016).
    * Call it after entries().add; the row goes with the entry on a rollback.
