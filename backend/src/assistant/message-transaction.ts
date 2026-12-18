@@ -72,6 +72,10 @@ export class MessageTransaction {
   askedMemoryIds: string[] | undefined;
   /** True once this message's reply asks which memory to drop at the limit of 100 (REQ-032/AC-008). */
   askedLimit = false;
+  /** True once this message's reply asks which to keep, a planning note or the new fact (REQ-032/AC-007). */
+  askedNote = false;
+  /** The Owner's answer to a note question, recorded by answer_note_conflict (REQ-032/AC-016, AC-018). Nothing is saved either way. */
+  noteAnswer: "kept" | "change_advised" | undefined;
   /** The memories this message deleted on 'forget that' (REQ-032/AC-013). */
   readonly forgotten: StoredMemory[] = [];
   /** True once forget_memory found no memory to delete (REQ-032/AC-014). */
@@ -382,6 +386,21 @@ export class MessageTransaction {
     this.undoRecords.push({ kind: "limit_asked" });
   }
 
+  /**
+   * Records that this message's reply asks which to keep, a planning note or the new fact (ADR-036/C-005). It saves and
+   * changes nothing, and no tool writes the note.
+   */
+  askNoteConflict(): void {
+    if (this.askedNote) return;
+    this.askedNote = true;
+    this.undoRecords.push({ kind: "note_conflict_asked" });
+  }
+
+  /** True when the newest reply of today asked which to keep, a planning note or the new fact (ADR-036/C-005). */
+  async pendingNoteConflict(): Promise<boolean> {
+    return (await this.newestReplyRecords()).some((record) => record.kind === "note_conflict_asked");
+  }
+
   /** True when the newest reply of today asked which memory to drop at the limit (ADR-036/C-002). */
   async pendingLimit(): Promise<boolean> {
     return (await this.newestReplyRecords()).some((record) => record.kind === "limit_asked");
@@ -466,7 +485,10 @@ export class MessageTransaction {
     const { rows, undone } = await handle.readUndo(this.undoReplyIds);
     const done = new Set(undone);
     // A question reverses nothing, so a reply that only asked is passed over (REQ-027).
-    const reversible = rows.filter((row) => row.record.kind !== "conflict_asked" && row.record.kind !== "limit_asked");
+    const reversible = rows.filter(
+      (row) =>
+        row.record.kind !== "conflict_asked" && row.record.kind !== "limit_asked" && row.record.kind !== "note_conflict_asked",
+    );
     const target = [...this.undoReplyIds].reverse().find((id) => !done.has(id) && reversible.some((row) => row.reply_id === id));
     if (target === undefined) return { refusal: "nothing_to_undo" };
     const records = reversible.filter((row) => row.reply_id === target).map((row) => row.record);

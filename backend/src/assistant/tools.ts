@@ -931,7 +931,9 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
   const text = input.text.trim();
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
   // A message that asked which memory to keep saves nothing until the Owner answers (REQ-032/AC-005, ADR-036/C-005).
-  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.forgotten.length > 0) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined || ctx.tx.forgotten.length > 0) {
+    return refusal({ error: "memory.conflict_pending" });
+  }
   try {
     const saved = await ctx.tx.saveMemory(text);
     return result({ saved_memory_id: saved.id });
@@ -959,7 +961,9 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
   const id = input.candidate_id;
   const candidate = (ctx.noticed ?? []).find((item) => item.id === id);
   if (!candidate) return refusal({ error: "memory.candidate_unknown" });
-  if (ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined) {
+    return refusal({ error: "memory.conflict_pending" });
+  }
   if (ctx.tx.savedMemories.some((memory) => memory.text === candidate.text)) return refusal({ error: "memory.already_saved" });
   try {
     const saved = await ctx.tx.saveMemory(candidate.text, "noticed");
@@ -973,7 +977,13 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
 async function listMemories(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
   const memories = (await ctx.tx.listMemories()).map((memory) => ({ id: memory.id, text: memory.text }));
-  return { content: `<data kind="memories">${JSON.stringify(memories).replaceAll("<", "&lt;")}</data>`, isError: false };
+  // The planning notes come next to the memories as data, so a fact that contradicts a note can be found (REQ-032/AC-007).
+  const notes = ctx.notes ? (await ctx.notes.read()).text : "";
+  const notesBlock = notes === "" ? "" : `<data kind="planning_notes">${notes.replaceAll("<", "&lt;")}</data>`;
+  return {
+    content: `<data kind="memories">${JSON.stringify(memories).replaceAll("<", "&lt;")}</data>${notesBlock}`,
+    isError: false,
+  };
 }
 
 /**
@@ -983,18 +993,61 @@ async function listMemories(ctx: ToolContext, input: unknown): Promise<ToolResul
  * are refused.
  */
 async function askConflict(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (isRecord(input) && Object.keys(input).length === 1 && input.planning_note === true) return askNoteConflict(ctx);
   if (!isRecord(input) || Object.keys(input).length !== 1 || !Array.isArray(input.memory_ids)) {
     return refusal({ error: "tool.input_invalid" });
   }
   const ids = input.memory_ids as unknown[];
   if (ids.length === 0 || ids.some((id) => typeof id !== "string")) return refusal({ error: "tool.input_invalid" });
   const named = [...new Set(ids as string[])];
-  if (ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote) return refusal({ error: "memory.conflict_pending" });
   if (ctx.tx.savedMemories.length > 0 || ctx.tx.replacedMemories.length > 0) return refusal({ error: "tool.input_invalid" });
   const known = new Set((await ctx.tx.listMemories()).map((memory) => memory.id));
   if (named.some((id) => !known.has(id))) return refusal({ error: "memory.not_found" });
   ctx.tx.askConflict(named);
   return result({ asked: true });
+}
+
+/**
+ * ask_conflict with planning_note (REQ-032/AC-007, ADR-036/C-005): the new fact contradicts the Owner's planning note, so
+ * the message ends with a question about which to keep. It records the pending question on this reply and saves nothing;
+ * no tool ever writes the note. The server sets memory_outcome from it (ADR-050/C-004).
+ */
+async function askNoteConflict(ctx: ToolContext): Promise<ToolResult> {
+  if (ctx.tx.askedNote || ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.savedMemories.length > 0 || ctx.tx.replacedMemories.length > 0 || ctx.tx.noteAnswer !== undefined) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const notes = ctx.notes ? (await ctx.notes.read()).text : "";
+  if (notes.trim() === "") return refusal({ error: "note.empty" });
+  ctx.tx.askNoteConflict();
+  return result({ asked: true });
+}
+
+/**
+ * answer_note_conflict (REQ-032/AC-016, AC-018, ADR-036/C-005): the Owner answered the newest reply's question about a
+ * planning note. Either answer saves no memory and never changes the note. keep new_fact: the reply tells the Owner to
+ * change the note on the notes screen; keep note: nothing more. The server sets memory_outcome and the reply's words from
+ * the recorded answer (ADR-050/C-004).
+ */
+async function answerNoteConflict(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || (input.keep !== "new_fact" && input.keep !== "note")) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  if (
+    ctx.tx.askedNote ||
+    ctx.tx.askedMemoryIds !== undefined ||
+    ctx.tx.askedLimit ||
+    ctx.tx.noteAnswer !== undefined ||
+    ctx.tx.savedMemories.length > 0 ||
+    ctx.tx.replacedMemories.length > 0 ||
+    ctx.tx.forgotten.length > 0
+  ) {
+    return refusal({ error: "memory.conflict_pending" });
+  }
+  if (!(await ctx.tx.pendingNoteConflict())) return refusal({ error: "memory.conflict_pending" });
+  ctx.tx.noteAnswer = input.keep === "new_fact" ? "change_advised" : "kept";
+  return result({ answered: input.keep });
 }
 
 /**
@@ -1015,6 +1068,8 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
   if (
     ctx.tx.askedMemoryIds !== undefined ||
+    ctx.tx.askedNote ||
+    ctx.tx.noteAnswer !== undefined ||
     ctx.tx.askedLimit ||
     ctx.tx.replacedMemories.length > 0 ||
     ctx.tx.forgotten.length > 0
@@ -1044,6 +1099,8 @@ async function forgetMemory(ctx: ToolContext, input: unknown): Promise<ToolResul
     ctx.tx.savedMemories.length > 0 ||
     ctx.tx.replacedMemories.length > 0 ||
     ctx.tx.askedMemoryIds !== undefined ||
+    ctx.tx.askedNote ||
+    ctx.tx.noteAnswer !== undefined ||
     ctx.tx.askedLimit ||
     ctx.tx.forgotten.length > 0
   ) {
@@ -1078,6 +1135,7 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "save_noticed_memory") return saveNoticedMemory(ctx, input);
   if (name === "list_memories") return listMemories(ctx, input);
   if (name === "ask_conflict") return askConflict(ctx, input);
+  if (name === "answer_note_conflict") return answerNoteConflict(ctx, input);
   if (name === "replace_memory") return replaceMemory(ctx, input);
   if (name === "forget_memory") return forgetMemory(ctx, input);
   return refusal({ error: "tool.unknown" });
