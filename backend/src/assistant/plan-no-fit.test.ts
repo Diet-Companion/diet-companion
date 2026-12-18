@@ -212,6 +212,21 @@ describe("no plan fits: the reply says why", () => {
     expect(res.suggestion).toBeNull();
   });
 
+  // cites: ADR-049/C-001, ADR-048/C-002
+  it("gives no_plan_found with no nutrient when no maximum is reached, protein is reachable and the proposal fits no range", async () => {
+    const meals = ["breakfast", "brunch", "lunch", "afternoon_snack", "dinner"];
+    const items = meals.map((meal) => ({ meal, product_id: R.sugar, grams: 10 }));
+    const c = await setup(RICH, [ask(use("p1", "plan_today", { items })), say("Nothing can be planned.")]);
+
+    const res = await send(c);
+
+    expect(res.outcome).toBe("no_plan_fits");
+    expect(res.reason).toBe("no_plan_found");
+    expect(res.reason_nutrient).toBeNull();
+    expect(res.suggestion).toBeNull();
+    expect(await planEntries(c)).toEqual([]);
+  });
+
   // cites: ADR-048/C-002
   it("leaves reason, reason_nutrient and suggestion null when the outcome is not no_plan_fits", async () => {
     const c = await setup(RICH, [optionsCall(), say("Nothing to say.")]);

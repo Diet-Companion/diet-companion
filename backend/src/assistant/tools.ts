@@ -2,7 +2,7 @@ import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-
 import type { PlanningNotesStore } from "../planning-notes-store.js";
 import { DayClosedError, isMeal, MEALS, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NutrientResult } from "../totals.js";
-import { MAX_PLAN_PROPOSALS, noFitReason, planState, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
+import { MAX_PLAN_PROPOSALS, NO_PLAN_FOUND, noFitReason, planState, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
 import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
@@ -740,7 +740,9 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
   ctx.tx.planChecked += 1;
   const left = MAX_PLAN_PROPOSALS - ctx.tx.planChecked;
   if (!nutrients.every((n) => distanceOutside(n) === 0)) {
+    // Neither case of noFitReason holds, and the proposal fits no range: the reason is no_plan_found (ADR-049/C-001).
     ctx.tx.planOutcome = "no_plan_fits";
+    ctx.tx.planReason = NO_PLAN_FOUND;
     return refusal({ error: "plan.no_fit", nutrients: nutrientAnswer(nutrients), proposals_left: left });
   }
   const saved: Array<{ index: number; saved_entry_id: string }> = [];

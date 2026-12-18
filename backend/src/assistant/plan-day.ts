@@ -38,13 +38,27 @@ export async function maximumsReached(deps: PlanRouteDeps, day: string, state: P
   return logged.nutrients.filter((n) => n.maximum !== null && n.total >= n.maximum).map((n) => n.nutrient);
 }
 
-/** Why no plan fits, as IF-001@2.4.0 AssistantReply carries it (REQ-028/AC-021, AC-028, AC-032, AC-033; ADR-048/C-001). */
-export interface NoFitReason {
-  reason: "maximum_already_reached" | "protein_minimum_not_reachable";
-  nutrient: "calories" | "protein" | "fat";
-  /** Composed by the server; non-empty whenever the reason is protein_minimum_not_reachable. Null for a reached maximum. */
-  suggestion: string | null;
+/**
+ * Why no plan fits, as IF-001@2.5.0 AssistantReply carries it (REQ-028/AC-021, AC-028, AC-032, AC-033; ADR-048/C-001,
+ * C-002; ADR-049/C-001). Suggestion is composed by the server: non-empty for protein_minimum_not_reachable, null otherwise.
+ */
+export type NoFitReason =
+  | { reason: "maximum_already_reached"; nutrient: "calories" | "protein" | "fat"; suggestion: null }
+  | { reason: "protein_minimum_not_reachable"; nutrient: "protein"; suggestion: string }
+  | NoPlanFound;
+
+/** No maximum is reached, the protein minimum is reachable, and still no plan fits the ranges (ADR-049/C-001). */
+export interface NoPlanFound {
+  reason: "no_plan_found";
+  nutrient: null;
+  suggestion: null;
 }
+
+/** The reason for no plan fits that is known before any proposal is checked. */
+export type KnownNoFitReason = Exclude<NoFitReason, NoPlanFound>;
+
+/** The third reason: set by plan_today when a checked proposal fits no range (ADR-049/C-001), never by the model's text. */
+export const NO_PLAN_FOUND: NoPlanFound = { reason: "no_plan_found", nutrient: null, suggestion: null };
 
 /** The order the operator chose for several maximums reached at once: calories, then protein, then fat (ticket #527). */
 const MAXIMUM_ORDER = ["calories", "protein", "fat"] as const;
@@ -54,7 +68,7 @@ const MAXIMUM_ORDER = ["calories", "protein", "fat"] as const;
  * totals comes first, the first of calories, protein, fat in that order; the protein minimum is the reason only when no
  * maximum is reached (operator decision on #527, R-035).
  */
-export async function noFitReason(deps: PlanRouteDeps, day: string, state: PlanState): Promise<NoFitReason | undefined> {
+export async function noFitReason(deps: PlanRouteDeps, day: string, state: PlanState): Promise<KnownNoFitReason | undefined> {
   const reached = await maximumsReached(deps, day, state);
   for (const nutrient of MAXIMUM_ORDER) {
     if (reached.includes(nutrient)) return { reason: "maximum_already_reached", nutrient, suggestion: null };
