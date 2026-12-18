@@ -1,6 +1,7 @@
 import type { PlanRouteDeps } from "../plan.js";
 import type { Meal, StoredEntry } from "../plan-store.js";
 import { dinnerEntries, type DinnerItem } from "./dinner.js";
+import { readPlanState, resultOf } from "./plan-day.js";
 import { buildSheetParts, entryValues, roundTotal, type DayResult, type NutrientResult } from "../totals.js";
 
 const MEAL_NAMES: Record<Meal, string> = {
@@ -79,6 +80,29 @@ export async function savedEntriesBlock(deps: PlanRouteDeps, day: string, savedI
   }
   const parts = await buildSheetParts(deps, day, log.entries, log.closed);
   return [...lines, "", `Totals for ${day}:`, ...parts.result.nutrients.map(totalLine)].join("\n");
+}
+
+/**
+ * The server's part of the reply of a planned day (REQ-028/AC-022): one line per plan entry this message saved, then the
+ * day's totals against the ranges with every logged entry, the plans kept and the new plan counted (R-012). Read after
+ * the commit from the stored entries, never typed by the model. `result` is the same totals as the reply's totals field.
+ */
+export async function plannedBlock(
+  deps: PlanRouteDeps,
+  day: string,
+  plannedIds: readonly string[],
+): Promise<{ text: string; result: DayResult }> {
+  const plan = await deps.plans.read(day, "plan");
+  const lines: string[] = [];
+  for (const id of plannedIds) {
+    const entry = plan.entries.find((e) => e.id === id);
+    if (entry) lines.push(await entryLine(deps, entry));
+  }
+  const result = await resultOf(deps, day, (await readPlanState(deps, day)).base);
+  const text = [`Planned for ${day}:`, ...lines, "", `Totals for ${day} with this plan:`, ...result.nutrients.map(totalLine)].join(
+    "\n",
+  );
+  return { text, result };
 }
 
 /** The day's totals as the reply's totals field holds them (IF-001@2.3.0 AssistantReply), from the one totals function. */

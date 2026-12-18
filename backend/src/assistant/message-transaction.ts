@@ -1,5 +1,5 @@
 import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
-import { DayClosedError, sortEntries, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
+import { DayClosedError, sortEntries, type EntryKind, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
 import type { MessageHandle, MessageStore, UndoRecord } from "./message-store.js";
 
@@ -25,6 +25,8 @@ export interface UndoneReply {
   changedId: string | undefined;
   /** The day of the entries the undo touched; undefined when it touched no entry. */
   day: string | undefined;
+  /** "plan" when the undo touched the day's plan rows (REQ-028); absent when it touched log rows. */
+  entryKind?: "plan";
   /** The products soft-deleted now. */
   productIds: string[];
 }
@@ -80,6 +82,13 @@ export class MessageTransaction {
    * request; the server writes the lines after the commit. It writes nothing and opens no store handle.
    */
   readonly shownDays: ShownDay[] = [];
+  /** The ids of the plan entries of today that this message saved (REQ-028). A message that plans logs and undoes nothing. */
+  readonly plannedIds: string[] = [];
+  /** Why the planning tools saved nothing, when they answered one of these outcomes (REQ-028, IF-001 AssistantOutcome). */
+  planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | undefined;
+  /** How many proposed plans plan_today has checked in this message. */
+  planChecked = 0;
+  private planOpened = false;
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
   private finished: Promise<void> | undefined;
@@ -115,18 +124,51 @@ export class MessageTransaction {
    * another day throws OneDayPerMessageError. A closed day throws DayClosedError. A refused day after a product was saved
    * rolls the whole message back at commit (ADR-046/C-016).
    */
-  private async entryTx(day: string): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+  private async entryTx(day: string, kind: EntryKind = "log"): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+    // The message's one entry session acts on plan rows once planning has opened it: a message never mixes kinds.
+    if (this.planOpened) throw new OneDayPerMessageError();
     if (this.entryDay !== undefined && this.entryDay !== day) throw new OneDayPerMessageError();
     this.entryDay = day;
     const handle = await this.open();
     try {
-      const tx = await handle.entries(day);
-      if (day === this.day) this.todayOpened = true;
+      const tx = await handle.entries(day, kind);
+      if (day === this.day && kind === "log") this.todayOpened = true;
       return { handle, tx };
     } catch (error) {
       if (this.savedProductIds.length > 0) this.poisoned = true;
       throw error;
     }
+  }
+
+  /**
+   * The plan entry operations of today, for planning (REQ-028). The day is locked and checked on the first call: a closed
+   * day throws DayClosedError. It throws OneDayPerMessageError when the message already used its log session, so one
+   * message never mixes log and plan rows. Reads through `tx.list(meal, kind)` see this transaction.
+   */
+  async planTx(): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+    if (this.entryDay !== undefined) throw new OneDayPerMessageError();
+    this.planOpened = true;
+    const handle = await this.open();
+    try {
+      return { handle, tx: await handle.entries(this.day, "plan") };
+    } catch (error) {
+      if (this.savedProductIds.length > 0) this.poisoned = true;
+      throw error;
+    }
+  }
+
+  /**
+   * Saves one plan entry of today through the work function of addPlanEntry, with its assistant_marks row in the same
+   * transaction (ADR-034/C-016), and records its inverse, a created plan entry that undo removes (ADR-034/C-014).
+   * Throws DayClosedError, OneDayPerMessageError, EntryRefused or a store error.
+   */
+  async addPlanEntry(deps: PlanRouteDeps, body: Record<string, unknown>, meal: Meal): Promise<StoredEntry> {
+    const { handle, tx } = await this.planTx();
+    const saved = await addEntryWork(deps, body, meal, tx);
+    await handle.markEntry(saved.id);
+    this.plannedIds.push(saved.id);
+    this.undoRecords.push({ kind: "entry_created", day: this.day, entry_id: saved.id, entry_kind: "plan" });
+    return saved;
   }
 
   /**
@@ -267,11 +309,23 @@ export class MessageTransaction {
       record.kind === "entry_created" || record.kind === "amount_changed" ? [record.day] : [],
     );
     const day = days[0];
-    const answer: UndoneReply = { outcome: "removed", removed: [], alreadyGone: [], changedId: undefined, day, productIds: [] };
+    // A reply holds log rows or plan rows, never both: one message never mixes kinds (ADR-046/C-015).
+    const entryKind: EntryKind = records.some((record) => record.kind === "entry_created" && record.entry_kind === "plan")
+      ? "plan"
+      : "log";
+    const answer: UndoneReply = {
+      outcome: "removed",
+      removed: [],
+      alreadyGone: [],
+      changedId: undefined,
+      day,
+      productIds: [],
+      ...(entryKind === "plan" ? { entryKind: "plan" as const } : {}),
+    };
     if (day !== undefined) {
       let tx: PlanTx;
       try {
-        tx = (await this.entryTx(day)).tx;
+        tx = (await this.entryTx(day, entryKind)).tx;
       } catch (error) {
         if (error instanceof DayClosedError) return { refusal: "day_closed", day };
         throw error;

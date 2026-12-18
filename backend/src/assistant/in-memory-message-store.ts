@@ -1,4 +1,4 @@
-import type { PlanStore, PlanTx } from "../plan-store.js";
+import type { EntryKind, PlanStore, PlanTx } from "../plan-store.js";
 import type { InMemoryProductStore } from "../products.js";
 import type { MessageHandle, MessageStore, UndoRow } from "./message-store.js";
 
@@ -49,7 +49,7 @@ export class InMemoryMessageStore implements MessageStore {
     const session: Session = {};
     const lock: { release?: () => void } = {};
     const handle: MessageHandle = {
-      entries: (forDay = day) => {
+      entries: (forDay = day, kind: EntryKind = "log") => {
         session.entries ??= new Promise<PlanTx>((resolve, reject) => {
           const finished = this.plans.mutate(
             forDay,
@@ -61,7 +61,7 @@ export class InMemoryMessageStore implements MessageStore {
               });
               if (!commit) throw new RolledBack();
             },
-            "log",
+            kind,
           );
           session.finished = finished;
           // A closed day rejects before the work runs; once the work has started this has no effect.
