@@ -19,6 +19,14 @@ export type UndoRecord =
   | { kind: "product_created"; product_id: string }
   /** A memory this reply saved; the undo deletes it (ADR-036/C-003). */
   | { kind: "memory_created"; memory_id: string }
+  /** A memory this reply saved in place of `old`, which it deleted; the undo deletes the new one and puts `old` back (ADR-036/C-003). */
+  | {
+      kind: "memory_replaced";
+      memory_id: string;
+      old: { id: string; text: string; origin: "stated" | "noticed"; created_at: string };
+    }
+  /** The pending conflict this reply asked about: the memories it names (ADR-036/C-005). It reverses nothing. */
+  | { kind: "conflict_asked"; memory_ids: string[] }
   | { kind: "undid"; reply_id: string };
 
 /** The largest text of one memory: a starting value, as no source states it yet (ADR-036, A-129). */
@@ -90,6 +98,8 @@ export interface MessageHandle {
   listMemories(): Promise<StoredMemory[]>;
   /** Deletes a memory; true when it was there. Used by an undo (ADR-036/C-003). */
   deleteMemory(id: string): Promise<boolean>;
+  /** Puts a memory back as it was, with its id and times. Used by an undo of a replace (ADR-036/C-003). */
+  restoreMemory(memory: StoredMemory): Promise<void>;
 }
 
 /** Storage seam of the message transaction (ADR-046/C-015, C-017). */
