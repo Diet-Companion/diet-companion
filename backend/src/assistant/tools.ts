@@ -7,6 +7,7 @@ import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRoute
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
 import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
+import { MAX_MEMORY_TEXT } from "./message-store.js";
 import {
   closerProposal,
   distanceOutside,
@@ -256,6 +257,7 @@ async function undoLast(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const wrote =
     ctx.tx.savedIds.length > 0 ||
     ctx.tx.savedProductIds.length > 0 ||
+    ctx.tx.savedMemories.length > 0 ||
     ctx.tx.changeRefusal !== undefined ||
     ctx.tx.plannedIds.length > 0;
   if (changeDone(ctx) || wrote) return refusal({ error: "change.one_per_message" });
@@ -665,8 +667,12 @@ async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult
   // ADR-044/C-006). Empty notes send none.
   const notes = ctx.notes ? (await ctx.notes.read()).text : "";
   const notesBlock = notes === "" ? "" : `<data kind="planning_notes">${notes.replaceAll("<", "&lt;")}</data>`;
+  // The memories go next to the notes as data, in a block of their own (REQ-032/AC-015, ADR-036/C-006, ADR-044/C-006).
+  const memories = (await ctx.tx.listMemories()).map((memory) => memory.text);
+  const memoriesBlock =
+    memories.length === 0 ? "" : `<data kind="memories">${JSON.stringify(memories).replaceAll("<", "&lt;")}</data>`;
   return {
-    content: `${JSON.stringify({ open_meals: state.open, left_today: left })}<data kind="products">${data}</data>${notesBlock}`,
+    content: `${JSON.stringify({ open_meals: state.open, left_today: left })}<data kind="products">${data}</data>${notesBlock}${memoriesBlock}`,
     isError: false,
   };
 }
@@ -908,6 +914,26 @@ async function adjustPlan(ctx: ToolContext, input: unknown): Promise<ToolResult>
   return result({ outcome, removed: removeIds.length, saved, nutrients: nutrientAnswer(nutrients) });
 }
 
+/**
+ * save_memory (REQ-032/AC-001, ADR-036/C-003): keeps a lasting fact the Owner stated as a memory of origin stated. It
+ * saves at once in the message's transaction, with no confirmation. The server adds the 'Remembered:' line and sets
+ * memory_outcome from the saved memory, never from the model's words (ADR-050/C-004). A blank or too long text, or any
+ * other input, saves nothing. Several facts in one message are several calls.
+ */
+async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || typeof input.text !== "string") {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const text = input.text.trim();
+  if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
+  try {
+    const saved = await ctx.tx.saveMemory(text);
+    return result({ saved_memory_id: saved.id });
+  } catch {
+    throw new SaveFailedError("a save failed");
+  }
+}
+
 /** Runs one tool by its fixed name. An unknown name or an input that does not fit the schema is an error result. */
 export async function runTool(ctx: ToolContext, name: unknown, input: unknown): Promise<ToolResult> {
   if (name === "find_products") return findProducts(ctx, input);
@@ -923,5 +949,6 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "plan_today") return planToday(ctx, input);
   if (name === "adjust_plan") return adjustPlan(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
+  if (name === "save_memory") return saveMemory(ctx, input);
   return refusal({ error: "tool.unknown" });
 }
