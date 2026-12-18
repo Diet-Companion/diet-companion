@@ -135,4 +135,27 @@ describe("plan today in a message, on PostgreSQL", () => {
     expect(await planRows()).toBe(0);
     expect(res.saved_entry_ids).toEqual([]);
   });
+
+  // cites: ADR-034/C-014, ADR-034/C-015
+  it("stores an undo row per plan entry, and undo right after planning removes the plan and keeps the logged breakfast", async () => {
+    const app = setup([
+      ask(use("p", "plan_today", { items: fourMeals(100) })),
+      say("Done."),
+      ask(use("u", "undo_last", {})),
+      say("Undone."),
+    ]);
+
+    const planned = await send(app);
+    expect(planned.outcome).toBe("planned");
+    const undoRows = (await pool.query("SELECT count(*)::int AS n FROM assistant_undo WHERE kind = 'entry_created'")).rows[0]
+      .n as number;
+    expect(undoRows).toBe(4);
+
+    const undone = await send(app);
+
+    expect(undone.outcome).toBe("removed");
+    expect(await planRows()).toBe(0);
+    const logged = (await pool.query("SELECT count(*)::int AS n FROM day_entries WHERE kind = 'log'")).rows[0].n as number;
+    expect(logged).toBe(1);
+  });
 });

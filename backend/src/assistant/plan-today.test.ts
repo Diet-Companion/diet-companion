@@ -325,4 +325,41 @@ describe("plan today by talking", () => {
     expect(res.outcome).toBe("day_closed");
     expect((await stored(c)).plan.entries).toEqual([]);
   });
+
+  // cites: ADR-034/C-014
+  it("removes the planned entries and nothing else when the Owner says undo right after planning", async () => {
+    const logBreakfast = ask(use("l1", "log_entries", { entries: [{ meal: "breakfast", product_id: P.rice, grams: 200 }] }));
+    const undo = ask(use("u1", "undo_last", {}));
+    const c = await setup([
+      logBreakfast,
+      say("Logged."),
+      optionsCall(),
+      planCall([BRUNCH, ...LUNCH, SNACK, ...DINNER]),
+      say(WORDS),
+      undo,
+      say("Undone."),
+    ]);
+    await send(c, "I had rice for breakfast");
+    const planned = await send(c);
+    expect(planned.outcome).toBe("planned");
+    expect((await stored(c)).plan.entries.length).toBeGreaterThan(0);
+
+    const undone = await send(c, "undo");
+
+    expect(undone.outcome).toBe("removed");
+    const after = await stored(c);
+    expect(after.plan.entries).toEqual([]);
+    expect(after.log.entries).toHaveLength(1);
+    expect(undone.screen_ref).toBe(`plan:${TODAY}`);
+  });
+
+  // cites: ADR-034/C-015
+  it("undoes the plan and never a log entry of the same day when the plan is the newest reply", async () => {
+    const c = await setup([optionsCall(), planCall(FULL_DAY), say(WORDS), ask(use("u1", "undo_last", {})), say("Undone.")]);
+    await send(c);
+    const undone = await send(c, "undo");
+
+    expect(undone.outcome).toBe("removed");
+    expect((await stored(c)).plan.entries).toEqual([]);
+  });
 });

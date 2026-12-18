@@ -1,5 +1,5 @@
 import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
-import { DayClosedError, sortEntries, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
+import { DayClosedError, sortEntries, type EntryKind, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
 import type { MessageHandle, MessageStore, UndoRecord } from "./message-store.js";
 
@@ -25,6 +25,8 @@ export interface UndoneReply {
   changedId: string | undefined;
   /** The day of the entries the undo touched; undefined when it touched no entry. */
   day: string | undefined;
+  /** "plan" when the undo touched the day's plan rows (REQ-028); absent when it touched log rows. */
+  entryKind?: "plan";
   /** The products soft-deleted now. */
   productIds: string[];
 }
@@ -122,15 +124,15 @@ export class MessageTransaction {
    * another day throws OneDayPerMessageError. A closed day throws DayClosedError. A refused day after a product was saved
    * rolls the whole message back at commit (ADR-046/C-016).
    */
-  private async entryTx(day: string): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+  private async entryTx(day: string, kind: EntryKind = "log"): Promise<{ handle: MessageHandle; tx: PlanTx }> {
     // The message's one entry session acts on plan rows once planning has opened it: a message never mixes kinds.
     if (this.planOpened) throw new OneDayPerMessageError();
     if (this.entryDay !== undefined && this.entryDay !== day) throw new OneDayPerMessageError();
     this.entryDay = day;
     const handle = await this.open();
     try {
-      const tx = await handle.entries(day);
-      if (day === this.day) this.todayOpened = true;
+      const tx = await handle.entries(day, kind);
+      if (day === this.day && kind === "log") this.todayOpened = true;
       return { handle, tx };
     } catch (error) {
       if (this.savedProductIds.length > 0) this.poisoned = true;
@@ -157,14 +159,15 @@ export class MessageTransaction {
 
   /**
    * Saves one plan entry of today through the work function of addPlanEntry, with its assistant_marks row in the same
-   * transaction (ADR-034/C-016). No undo record is written: undo reverses log rows only. Throws DayClosedError,
-   * OneDayPerMessageError, EntryRefused or a store error.
+   * transaction (ADR-034/C-016), and records its inverse, a created plan entry that undo removes (ADR-034/C-014).
+   * Throws DayClosedError, OneDayPerMessageError, EntryRefused or a store error.
    */
   async addPlanEntry(deps: PlanRouteDeps, body: Record<string, unknown>, meal: Meal): Promise<StoredEntry> {
     const { handle, tx } = await this.planTx();
     const saved = await addEntryWork(deps, body, meal, tx);
     await handle.markEntry(saved.id);
     this.plannedIds.push(saved.id);
+    this.undoRecords.push({ kind: "entry_created", day: this.day, entry_id: saved.id, entry_kind: "plan" });
     return saved;
   }
 
@@ -306,11 +309,23 @@ export class MessageTransaction {
       record.kind === "entry_created" || record.kind === "amount_changed" ? [record.day] : [],
     );
     const day = days[0];
-    const answer: UndoneReply = { outcome: "removed", removed: [], alreadyGone: [], changedId: undefined, day, productIds: [] };
+    // A reply holds log rows or plan rows, never both: one message never mixes kinds (ADR-046/C-015).
+    const entryKind: EntryKind = records.some((record) => record.kind === "entry_created" && record.entry_kind === "plan")
+      ? "plan"
+      : "log";
+    const answer: UndoneReply = {
+      outcome: "removed",
+      removed: [],
+      alreadyGone: [],
+      changedId: undefined,
+      day,
+      productIds: [],
+      ...(entryKind === "plan" ? { entryKind: "plan" as const } : {}),
+    };
     if (day !== undefined) {
       let tx: PlanTx;
       try {
-        tx = (await this.entryTx(day)).tx;
+        tx = (await this.entryTx(day, entryKind)).tx;
       } catch (error) {
         if (error instanceof DayClosedError) return { refusal: "day_closed", day };
         throw error;

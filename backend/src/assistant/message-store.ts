@@ -3,7 +3,8 @@ import type { NewProduct, Product } from "../products.js";
 
 /** The inverse of one write of a reply, as assistant_undo keeps it (ADR-034/C-014). `undid` marks a reply as undone. */
 export type UndoRecord =
-  | { kind: "entry_created"; day: string; entry_id: string }
+  /** `entry_kind` is "plan" for a planned entry (REQ-028); absent for a log entry. */
+  | { kind: "entry_created"; day: string; entry_id: string; entry_kind?: "plan" }
   | { kind: "amount_changed"; day: string; entry_id: string; grams: number | null; pieces: number | null }
   | { kind: "product_created"; product_id: string }
   | { kind: "undid"; reply_id: string };

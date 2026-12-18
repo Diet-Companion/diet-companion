@@ -326,15 +326,16 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const loggedDay = tx.entryDay ?? today;
     const undone = tx.undone;
     const changedId = tx.changedId ?? undone?.changedId;
-    const undoShown = undone !== undefined && (undone.removed.length > 0 || undone.changedId !== undefined);
+    const undonePlan = undone?.entryKind === "plan";
+    const undoShown = undone !== undefined && !undonePlan && (undone.removed.length > 0 || undone.changedId !== undefined);
     const pointsToLog =
       changedId !== undefined ||
       tx.savedIds.length > 0 ||
       tx.changeRefusal === "day_closed" ||
       tx.undoRefusal === "day_closed" ||
-      undone?.day !== undefined;
+      (undone?.day !== undefined && !undonePlan);
     const planned = tx.plannedIds.length > 0;
-    const screenRef = pointsToLog ? `log:${loggedDay}` : planned ? `plan:${today}` : null;
+    const screenRef = pointsToLog ? `log:${loggedDay}` : planned || undonePlan ? `plan:${undone?.day ?? today}` : null;
     const lead = undone ? await undoLines(deps, undone) : [];
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
