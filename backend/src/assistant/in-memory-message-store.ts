@@ -148,6 +148,12 @@ export class InMemoryMessageStore implements MessageStore {
         });
         return true;
       },
+      restoreMemory: async (memory) => {
+        this.memories = [...this.memories, memory].sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+        undo.push(() => {
+          this.memories = this.memories.filter((item) => item !== memory);
+        });
+      },
     };
     const undoProducts = async (): Promise<void> => {
       for (const step of undo.splice(0).reverse()) await step();

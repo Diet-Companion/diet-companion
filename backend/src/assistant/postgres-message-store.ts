@@ -111,6 +111,13 @@ export class PostgresMessageStore implements MessageStore {
           const gone = await client.query("DELETE FROM memories WHERE id = $1::text", [id]);
           return gone.rowCount === 1;
         },
+        restoreMemory: async (memory) => {
+          await client.query(
+            `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id)
+             VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $4::timestamptz, NULL)`,
+            [memory.id, memory.text, memory.origin, memory.created_at],
+          );
+        },
       };
       const result = await work(handle);
       await client.query("COMMIT");

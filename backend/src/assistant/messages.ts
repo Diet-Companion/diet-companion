@@ -359,8 +359,19 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // The server's line for each memory this message saved, from the stored text and never the model's words (REQ-032/AC-001).
     for (const memory of tx.savedMemories) lead.push(`Remembered: ${memory.text}`);
     // memory_outcome and the memory ids come from the tools' results (ADR-050/C-004).
-    const savedMemoryIds = tx.savedMemories.map((memory) => memory.id);
-    const memoryOutcome = savedMemoryIds.length > 0 ? "stated_saved" : null;
+    // A replace says which memory it replaced, from the stored texts (REQ-032/AC-006).
+    for (const { saved, old } of tx.replacedMemories) lead.push(`Replaced the memory "${old.text}" with "${saved.text}".`);
+    const savedMemoryIds = [...tx.savedMemories, ...tx.replacedMemories.map((item) => item.saved)].map((memory) => memory.id);
+    const removedMemoryIds = [...(undone?.memoryIds ?? []), ...tx.replacedMemories.map((item) => item.old.id)];
+    const askedMemoryIds = tx.askedMemoryIds ?? [];
+    const memoryOutcome =
+      askedMemoryIds.length > 0
+        ? "asked_memory_conflict"
+        : tx.replacedMemories.length > 0
+          ? "replaced"
+          : tx.savedMemories.length > 0
+            ? "stated_saved"
+            : null;
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
     let plannedTotals: DayResult | null = null;
@@ -441,8 +452,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       // IF-001@2.6.0 (ADR-050/C-003): what the reply did about memories, beside the entry outcome.
       memory_outcome: memoryOutcome,
       saved_memory_ids: savedMemoryIds,
-      removed_memory_ids: undone?.memoryIds ?? [],
-      asked_memory_ids: [],
+      removed_memory_ids: removedMemoryIds,
+      asked_memory_ids: askedMemoryIds,
     });
   });
 }

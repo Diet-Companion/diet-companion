@@ -61,6 +61,10 @@ export class MessageTransaction {
   readonly savedProductIds: string[] = [];
   /** The memories this message saved, in order (REQ-032/AC-001). The reply's 'Remembered:' lines and saved_memory_ids come from them. */
   readonly savedMemories: StoredMemory[] = [];
+  /** The memories this message replaced: the new one saved and the old one deleted (REQ-032/AC-006). */
+  readonly replacedMemories: Array<{ saved: StoredMemory; old: StoredMemory }> = [];
+  /** The ids of the memories a conflict question of this message names (REQ-032/AC-005); undefined when it asked none. */
+  askedMemoryIds: string[] | undefined;
   /** Plain lines the server adds to the reply, such as a closed day (REQ-026/AC-012, AC-013, AC-015). */
   readonly notices: string[] = [];
   /** The inverse of every write of this message, in order; flushUndo stores them with the reply's id (ADR-034/C-014). */
@@ -307,6 +311,47 @@ export class MessageTransaction {
   }
 
   /**
+   * Saves a new memory and deletes the old one in the message's transaction, so both happen or neither does, and records
+   * the inverse (ADR-036/C-003). Returns undefined when the old memory is not there; nothing is then changed.
+   */
+  async replaceMemory(text: string, oldId: string): Promise<{ saved: StoredMemory; old: StoredMemory } | undefined> {
+    const handle = await this.open();
+    const old = (await handle.listMemories()).find((memory) => memory.id === oldId);
+    if (!old) return undefined;
+    const saved = await handle.saveMemory(text, this.at);
+    await handle.deleteMemory(old.id);
+    const done = { saved, old };
+    this.replacedMemories.push(done);
+    this.undoRecords.push({
+      kind: "memory_replaced",
+      memory_id: saved.id,
+      old: { id: old.id, text: old.text, origin: old.origin, created_at: old.created_at.toISOString() },
+    });
+    return done;
+  }
+
+  /**
+   * Records the pending conflict of this message's reply: the memories its question names (ADR-036/C-005). It is stored
+   * with the reply's undo rows, so the next message finds it on the newest reply of today. It changes no memory.
+   */
+  askConflict(memoryIds: string[]): void {
+    this.askedMemoryIds = memoryIds;
+    this.undoRecords.push({ kind: "conflict_asked", memory_ids: memoryIds });
+  }
+
+  /**
+   * The memory ids of the conflict the newest reply of today's conversation asked about, or [] when that reply asked none
+   * (or was undone). A replace is allowed only for a memory named here (ADR-036/C-005).
+   */
+  async pendingConflict(): Promise<string[]> {
+    const newest = this.undoReplyIds[this.undoReplyIds.length - 1];
+    if (newest === undefined) return [];
+    const { rows, undone } = await (await this.open()).readUndo([newest]);
+    if (undone.includes(newest)) return [];
+    return rows.flatMap((row) => (row.reply_id === newest && row.record.kind === "conflict_asked" ? row.record.memory_ids : []));
+  }
+
+  /**
    * Every memory as this message sees it: through the open transaction when the message already wrote, so a memory it
    * just saved counts, else as committed. It opens no transaction, so a message that only reads writes nothing.
    */
@@ -361,9 +406,11 @@ export class MessageTransaction {
     const handle = await this.open();
     const { rows, undone } = await handle.readUndo(this.undoReplyIds);
     const done = new Set(undone);
-    const target = [...this.undoReplyIds].reverse().find((id) => !done.has(id) && rows.some((row) => row.reply_id === id));
+    // A conflict question reverses nothing, so a reply that only asked is passed over (REQ-027).
+    const reversible = rows.filter((row) => row.record.kind !== "conflict_asked");
+    const target = [...this.undoReplyIds].reverse().find((id) => !done.has(id) && reversible.some((row) => row.reply_id === id));
     if (target === undefined) return { refusal: "nothing_to_undo" };
-    const records = rows.filter((row) => row.reply_id === target).map((row) => row.record);
+    const records = reversible.filter((row) => row.reply_id === target).map((row) => row.record);
     // One message logs to one day (ADR-046/C-015), so a reply's entry records all name the same day.
     const days = records.flatMap((record) =>
       record.kind === "entry_created" || record.kind === "amount_changed" || record.kind === "entry_removed"
@@ -423,6 +470,10 @@ export class MessageTransaction {
       }
       if (record.kind === "memory_created" && (await handle.deleteMemory(record.memory_id))) {
         (answer.memoryIds ??= []).push(record.memory_id);
+      }
+      if (record.kind === "memory_replaced" && (await handle.deleteMemory(record.memory_id))) {
+        (answer.memoryIds ??= []).push(record.memory_id);
+        await handle.restoreMemory({ ...record.old, created_at: new Date(record.old.created_at) });
       }
     }
     this.undoRecords.push({ kind: "undid", reply_id: target });

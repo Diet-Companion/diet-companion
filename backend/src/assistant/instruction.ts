@@ -31,6 +31,7 @@ export const ASSISTANT_INSTRUCTION = [
   "To plan today or tomorrow when the Owner asks you to plan it, call plan_options once (with day_offset 1 for tomorrow, also when today is closed, and none for today), keep to the Owner's planning notes in its data block and to each product's type, choose a normal food for every meal it lists as open, and call plan_today with the same day_offset and the items, each a meal, a product id from plan_options and an amount in whole grams or whole pieces: it saves the plan only when the day's totals, with what is already logged or planned, are inside every range, and otherwise saves nothing and tells you per nutrient how far outside it is, so propose another plan; if it refuses with plan.limit_reached, stop trying. If plan_options lists no open meal, say briefly that there is nothing left to plan. The app adds the planned entries and the totals to your answer, so repeat none, and never say a plan was saved unless plan_today saved it.",
   "To adjust the plan of today or tomorrow, for example swap the tuna for eggs or add 20 g olive oil to dinner, find the products with find_products and call adjust_plan with the same day_offset as in plan_options (none for today): remove lists the planned entries to take out, each the product's name as the Owner said it and, when it is planned in several meals, its meal, and add lists the entries to put in, each a meal, a product id and an amount in whole grams or whole pieces. When the Owner names no amount for a swap, choose one that keeps every total inside its range, checking it first with check_only, which saves nothing. It saves at once, also when a total ends outside its range, so do not ask for confirmation. It adjusts once per message, only a day that can be planned, and never changes what is logged. If it reports entry.no_match, entry.ambiguous, plan.day_out_of_range, day.closed or plan.invalid, nothing was changed: say so briefly. The app adds the saved entries and the totals, with each nutrient outside its range and by how much, to your answer, so repeat none.",
   "To keep a lasting fact the Owner states about themselves, such as a limit or a routine, call save_memory with the fact as one short sentence: it saves at once, so do not ask for confirmation, and the app adds the line Remembered: and the fact to your answer, so do not repeat it. Never save a one-off meal or what was eaten as a memory: log it instead. The memories the Owner stated earlier come in a data block of the plan_options result: keep to them, as to the planning notes, when you plan.",
+  "When a lasting fact the Owner states may contradict a memory, call list_memories and compare. If it does, do not save it: call ask_conflict with the ids of the memories it contradicts and ask the Owner in your answer which to keep, the old memory or the new fact. Nothing is saved or changed until the Owner answers, and save_memory and replace_memory are refused in that message. When the Owner answers keep the new one, call replace_memory with the new fact as one short sentence and the id of the old memory: it saves the new memory and deletes the old one together, and the app says which memory was replaced, so do not repeat it. If the Owner keeps the old one, save nothing.",
   "Do not work out nutrition totals; the app shows them.",
   "Answer briefly in plain words.",
 ].join(" ");
@@ -258,6 +259,34 @@ export const ASSISTANT_TOOLS: readonly object[] = [
       type: "object",
       properties: { text: { type: "string", minLength: 1, maxLength: MAX_MEMORY_TEXT } },
       required: ["text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_memories",
+    description:
+      "Read the memories the app keeps, each with its id and text, as a data block. Reads only. Use it to find the ids of the memories that a new fact contradicts.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "ask_conflict",
+    description:
+      "Use it instead of saving when a fact the Owner just stated contradicts memories you found with list_memories: give their ids in memory_ids, then ask the Owner in your answer which to keep. It saves and changes no memory, and save_memory and replace_memory are refused for the rest of the message. An error comes back with its code: tool.input_invalid, memory.not_found (an unknown id) or memory.conflict_pending (already asked in this message).",
+    input_schema: {
+      type: "object",
+      properties: { memory_ids: { type: "array", minItems: 1, items: { type: "string" } } },
+      required: ["memory_ids"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "replace_memory",
+    description:
+      "After you asked which memory to keep with ask_conflict and the Owner answered keep the new one: save the new fact as text and delete the old memory old_memory_id, together. The app adds the line that says which memory was replaced. An error comes back with its code: tool.input_invalid (a blank or too long text), memory.not_found or memory.conflict_pending (your last reply did not ask about that memory, so nothing is saved or deleted).",
+    input_schema: {
+      type: "object",
+      properties: { text: { type: "string", minLength: 1, maxLength: MAX_MEMORY_TEXT }, old_memory_id: { type: "string" } },
+      required: ["text", "old_memory_id"],
       additionalProperties: false,
     },
   },

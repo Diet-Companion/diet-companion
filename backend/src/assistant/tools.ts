@@ -926,9 +926,68 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
   }
   const text = input.text.trim();
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
+  // A message that asked which memory to keep saves nothing until the Owner answers (REQ-032/AC-005, ADR-036/C-005).
+  if (ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
   try {
     const saved = await ctx.tx.saveMemory(text);
     return result({ saved_memory_id: saved.id });
+  } catch {
+    throw new SaveFailedError("a save failed");
+  }
+}
+
+/** list_memories (REQ-032/AC-005): reads the memories with their ids, as data, so a contradiction can name them. Writes nothing. */
+async function listMemories(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  const memories = (await ctx.tx.listMemories()).map((memory) => ({ id: memory.id, text: memory.text }));
+  return { content: `<data kind="memories">${JSON.stringify(memories).replaceAll("<", "&lt;")}</data>`, isError: false };
+}
+
+/**
+ * ask_conflict (REQ-032/AC-005, ADR-036/C-005): the new fact contradicts the named memories, so the message ends with a
+ * question about which to keep. It records the pending conflict on this reply and saves or changes no memory; the server
+ * sets memory_outcome and asked_memory_ids from it (ADR-050/C-004). Unknown ids or a message that already saved a memory
+ * are refused.
+ */
+async function askConflict(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || !Array.isArray(input.memory_ids)) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const ids = input.memory_ids as unknown[];
+  if (ids.length === 0 || ids.some((id) => typeof id !== "string")) return refusal({ error: "tool.input_invalid" });
+  const named = [...new Set(ids as string[])];
+  if (ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.savedMemories.length > 0 || ctx.tx.replacedMemories.length > 0) return refusal({ error: "tool.input_invalid" });
+  const known = new Set((await ctx.tx.listMemories()).map((memory) => memory.id));
+  if (named.some((id) => !known.has(id))) return refusal({ error: "memory.not_found" });
+  ctx.tx.askConflict(named);
+  return result({ asked: true });
+}
+
+/**
+ * replace_memory (REQ-032/AC-006, ADR-036/C-003, C-005): saves the new memory and deletes the old one in one transaction.
+ * It is allowed only for a memory that the newest reply of today asked about, so the Owner has answered keep the new one.
+ * The server's reply line and memory_outcome come from the result, never from the model's words (ADR-050/C-004).
+ */
+async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (
+    !isRecord(input) ||
+    Object.keys(input).length !== 2 ||
+    typeof input.text !== "string" ||
+    typeof input.old_memory_id !== "string"
+  ) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const text = input.text.trim();
+  if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.replacedMemories.length > 0) {
+    return refusal({ error: "memory.conflict_pending" });
+  }
+  try {
+    if (!(await ctx.tx.pendingConflict()).includes(input.old_memory_id)) return refusal({ error: "memory.conflict_pending" });
+    const done = await ctx.tx.replaceMemory(text, input.old_memory_id);
+    if (!done) return refusal({ error: "memory.not_found" });
+    return result({ saved_memory_id: done.saved.id, removed_memory_id: done.old.id });
   } catch {
     throw new SaveFailedError("a save failed");
   }
@@ -950,5 +1009,8 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "adjust_plan") return adjustPlan(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   if (name === "save_memory") return saveMemory(ctx, input);
+  if (name === "list_memories") return listMemories(ctx, input);
+  if (name === "ask_conflict") return askConflict(ctx, input);
+  if (name === "replace_memory") return replaceMemory(ctx, input);
   return refusal({ error: "tool.unknown" });
 }
