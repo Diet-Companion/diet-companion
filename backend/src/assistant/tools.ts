@@ -8,6 +8,7 @@ import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
 import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
 import { MAX_MEMORY_TEXT } from "./message-store.js";
+import type { NoticedCandidate } from "./noticed.js";
 import {
   closerProposal,
   distanceOutside,
@@ -36,6 +37,8 @@ export interface ToolContext {
   dinner: DinnerState;
   /** The planning notes seam (REQ-023): plan_options hands the notes to the model. Absent: no notes are sent. */
   notes?: PlanningNotesStore;
+  /** The patterns the server offered with this message (ADR-036/C-004): save_noticed_memory accepts only these. Absent: none. */
+  noticed?: readonly NoticedCandidate[];
 }
 
 const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
@@ -936,6 +939,28 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
   }
 }
 
+/**
+ * save_noticed_memory (REQ-032/AC-003, AC-004, ADR-036/C-004): keeps a pattern the server counted on at least 3 separate
+ * days. It accepts only the id of a candidate offered with this message; any other id saves nothing and is an error to
+ * the model. The text saved is the candidate's, never the model's, and the server adds the 'Noticed:' line.
+ */
+async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || typeof input.candidate_id !== "string") {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const id = input.candidate_id;
+  const candidate = (ctx.noticed ?? []).find((item) => item.id === id);
+  if (!candidate) return refusal({ error: "memory.candidate_unknown" });
+  if (ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.savedMemories.some((memory) => memory.text === candidate.text)) return refusal({ error: "memory.already_saved" });
+  try {
+    const saved = await ctx.tx.saveMemory(candidate.text, "noticed");
+    return result({ saved_memory_id: saved.id });
+  } catch {
+    throw new SaveFailedError("a save failed");
+  }
+}
+
 /** list_memories (REQ-032/AC-005): reads the memories with their ids, as data, so a contradiction can name them. Writes nothing. */
 async function listMemories(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
@@ -1009,6 +1034,7 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "adjust_plan") return adjustPlan(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   if (name === "save_memory") return saveMemory(ctx, input);
+  if (name === "save_noticed_memory") return saveNoticedMemory(ctx, input);
   if (name === "list_memories") return listMemories(ctx, input);
   if (name === "ask_conflict") return askConflict(ctx, input);
   if (name === "replace_memory") return replaceMemory(ctx, input);

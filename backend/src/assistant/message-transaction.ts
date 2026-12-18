@@ -302,9 +302,9 @@ export class MessageTransaction {
    * Saves a stated memory in the message's transaction and records its inverse, a created memory that an undo deletes
    * (ADR-036/C-003). It touches no entry, so a closed day never stops it.
    */
-  async saveMemory(text: string): Promise<StoredMemory> {
+  async saveMemory(text: string, origin: StoredMemory["origin"] = "stated"): Promise<StoredMemory> {
     const handle = await this.open();
-    const saved = await handle.saveMemory(text, this.at);
+    const saved = await handle.saveMemory(text, this.at, origin);
     this.savedMemories.push(saved);
     this.undoRecords.push({ kind: "memory_created", memory_id: saved.id });
     return saved;

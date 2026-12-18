@@ -93,7 +93,7 @@ export interface MessageHandle {
    */
   softDeleteProduct(id: string, at: Date): Promise<boolean>;
   /** Saves a stated memory in the same transaction (ADR-036/C-003). The row goes with the transaction on a rollback. */
-  saveMemory(text: string, at: Date): Promise<StoredMemory>;
+  saveMemory(text: string, at: Date, origin?: StoredMemory["origin"]): Promise<StoredMemory>;
   /** Every memory as this transaction sees it, oldest first, so one this message just saved counts. */
   listMemories(): Promise<StoredMemory[]>;
   /** Deletes a memory; true when it was there. Used by an undo (ADR-036/C-003). */

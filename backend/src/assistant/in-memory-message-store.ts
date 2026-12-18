@@ -130,8 +130,8 @@ export class InMemoryMessageStore implements MessageStore {
         });
         return true;
       },
-      saveMemory: async (text, savedAt) => {
-        const memory: StoredMemory = { id: this.newId(), text, origin: "stated", created_at: savedAt };
+      saveMemory: async (text, savedAt, origin = "stated") => {
+        const memory: StoredMemory = { id: this.newId(), text, origin, created_at: savedAt };
         this.memories = [...this.memories, memory];
         undo.push(() => {
           this.memories = this.memories.filter((item) => item !== memory);

@@ -96,14 +96,14 @@ export class PostgresMessageStore implements MessageStore {
           await removePlanEntriesOfProduct(client, id);
           return true;
         },
-        saveMemory: async (text, savedAt) => {
+        saveMemory: async (text, savedAt, origin = "stated") => {
           const id = this.newId();
           await client.query(
             `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id)
-             VALUES ($1::text, $2::text, 'stated', $3::timestamptz, $3::timestamptz, NULL)`,
-            [id, text, savedAt],
+             VALUES ($1::text, $2::text, $4::text, $3::timestamptz, $3::timestamptz, NULL)`,
+            [id, text, savedAt, origin],
           );
-          return { id, text, origin: "stated", created_at: savedAt };
+          return { id, text, origin, created_at: savedAt };
         },
         // On this client, so a memory saved earlier in the same transaction is seen.
         listMemories: () => readMemories(client),
