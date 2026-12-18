@@ -33,6 +33,8 @@ export const ASSISTANT_INSTRUCTION = [
   "To keep a lasting fact the Owner states about themselves, such as a limit or a routine, call save_memory with the fact as one short sentence: it saves at once, so do not ask for confirmation, and the app adds the line Remembered: and the fact to your answer, so do not repeat it. Never save a one-off meal or what was eaten as a memory: log it instead. The memories the Owner stated earlier come in a data block of the plan_options result: keep to them, as to the planning notes, when you plan.",
   "When a lasting fact the Owner states may contradict a memory, call list_memories and compare. If it does, do not save it: call ask_conflict with the ids of the memories it contradicts and ask the Owner in your answer which to keep, the old memory or the new fact. Nothing is saved or changed until the Owner answers, and save_memory and replace_memory are refused in that message. When the Owner answers keep the new one, call replace_memory with the new fact as one short sentence and the id of the old memory: it saves the new memory and deletes the old one together, and the app says which memory was replaced, so do not repeat it. If the Owner keeps the old one, save nothing.",
   "When the Owner's message comes with a data block of noticed_candidates, they are patterns of the journal that the app counted on at least 3 separate days: you may keep one with save_noticed_memory and its candidate_id, never any other pattern and never one you worked out yourself. It saves at once, so do not ask for confirmation, and the app adds the line Noticed: and the pattern to your answer, so do not repeat it.",
+  "When save_memory or save_noticed_memory reports memory.limit_reached, 100 memories are kept and nothing was saved: call list_memories, then ask the Owner in your answer which memory to drop, naming the memories from its data block, and save nothing more in that message. When the Owner names the memory to drop, call replace_memory with the new fact and the id of the memory the Owner named: it deletes that memory and saves the new one together, and the app says which memory was replaced, so do not repeat it.",
+  "When the Owner says forget that, call forget_memory with no input: the app deletes the memory your last reply saved and says which one, so do not repeat it. If it reports memory.nothing_to_forget, nothing was deleted and the app says so, so add nothing.",
   "Do not work out nutrition totals; the app shows them.",
   "Answer briefly in plain words.",
 ].join(" ");
@@ -255,7 +257,7 @@ export const ASSISTANT_TOOLS: readonly object[] = [
   {
     name: "save_memory",
     description:
-      "Keep a lasting fact the Owner stated about themselves as a short memory, for example a limit or a routine. Give the fact as one short sentence in the text. It saves at once, with no confirmation, and the app adds the line Remembered: and the fact to your answer. Never use it for a one-off meal or for what was eaten: the log keeps that. An error comes back with its code: tool.input_invalid (a blank or too long text).",
+      "Keep a lasting fact the Owner stated about themselves as a short memory, for example a limit or a routine. Give the fact as one short sentence in the text. It saves at once, with no confirmation, and the app adds the line Remembered: and the fact to your answer. Never use it for a one-off meal or for what was eaten: the log keeps that. An error comes back with its code: tool.input_invalid (a blank or too long text) or memory.limit_reached (100 memories are kept, so nothing was saved).",
     input_schema: {
       type: "object",
       properties: { text: { type: "string", minLength: 1, maxLength: MAX_MEMORY_TEXT } },
@@ -266,7 +268,7 @@ export const ASSISTANT_TOOLS: readonly object[] = [
   {
     name: "save_noticed_memory",
     description:
-      "Keep a pattern from a noticed_candidates data block as a memory, by its candidate_id. Only the ids in the block of the Owner's current message are accepted, and the app saves its own text of the pattern. It saves at once, with no confirmation, and the app adds the line Noticed: and the pattern to your answer. An error comes back with its code: tool.input_invalid, memory.candidate_unknown (not offered with this message), memory.already_saved or memory.conflict_pending.",
+      "Keep a pattern from a noticed_candidates data block as a memory, by its candidate_id. Only the ids in the block of the Owner's current message are accepted, and the app saves its own text of the pattern. It saves at once, with no confirmation, and the app adds the line Noticed: and the pattern to your answer. An error comes back with its code: tool.input_invalid, memory.candidate_unknown (not offered with this message), memory.already_saved, memory.conflict_pending or memory.limit_reached (100 memories are kept, so nothing was saved).",
     input_schema: {
       type: "object",
       properties: { candidate_id: { type: "string", minLength: 1 } },
@@ -294,12 +296,18 @@ export const ASSISTANT_TOOLS: readonly object[] = [
   {
     name: "replace_memory",
     description:
-      "After you asked which memory to keep with ask_conflict and the Owner answered keep the new one: save the new fact as text and delete the old memory old_memory_id, together. The app adds the line that says which memory was replaced. An error comes back with its code: tool.input_invalid (a blank or too long text), memory.not_found or memory.conflict_pending (your last reply did not ask about that memory, so nothing is saved or deleted).",
+      "After you asked which memory to keep with ask_conflict and the Owner answered keep the new one, or after you asked which memory to drop because of memory.limit_reached and the Owner named it: save the new fact as text and delete the old memory old_memory_id, together. The app adds the line that says which memory was replaced. An error comes back with its code: tool.input_invalid (a blank or too long text), memory.not_found or memory.conflict_pending (your last reply did not ask about that memory or about the limit, so nothing is saved or deleted).",
     input_schema: {
       type: "object",
       properties: { text: { type: "string", minLength: 1, maxLength: MAX_MEMORY_TEXT }, old_memory_id: { type: "string" } },
       required: ["text", "old_memory_id"],
       additionalProperties: false,
     },
+  },
+  {
+    name: "forget_memory",
+    description:
+      "When the Owner says forget that: delete the memory your last reply saved. It takes no input, because the app finds the memory itself and says which one it deleted, so do not repeat it. An error comes back with its code: tool.input_invalid, change.one_per_message (this message already saved, replaced or asked about a memory) or memory.nothing_to_forget (your last reply saved no memory, so nothing was deleted and the app says so).",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
 ];

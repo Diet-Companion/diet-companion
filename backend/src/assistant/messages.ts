@@ -104,6 +104,8 @@ async function undoLines(deps: PlanRouteDeps, undone: UndoneReply): Promise<stri
   }
   const memories = undone.memoryIds?.length ?? 0;
   if (memories > 0) lines.push(`Undid the last reply: ${memories} ${memories === 1 ? "memory" : "memories"} removed.`);
+  const back = undone.memoryRestoredIds?.length ?? 0;
+  if (back > 0) lines.push(`Undid the last reply: ${back} ${back === 1 ? "memory" : "memories"} put back.`);
   const names: string[] = [];
   for (const id of undone.productIds) {
     try {
@@ -375,18 +377,32 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // A replace says which memory it replaced, from the stored texts (REQ-032/AC-006).
     for (const { saved, old } of tx.replacedMemories) lead.push(`Replaced the memory "${old.text}" with "${saved.text}".`);
     const savedMemoryIds = [...tx.savedMemories, ...tx.replacedMemories.map((item) => item.saved)].map((memory) => memory.id);
-    const removedMemoryIds = [...(undone?.memoryIds ?? []), ...tx.replacedMemories.map((item) => item.old.id)];
+    const removedMemoryIds = [
+      ...(undone?.memoryIds ?? []),
+      ...tx.replacedMemories.map((item) => item.old.id),
+      ...tx.forgotten.map((memory) => memory.id),
+    ];
     const askedMemoryIds = tx.askedMemoryIds ?? [];
+    // 'Forget that' says which memory it deleted, or that there was none (REQ-032/AC-013, AC-014), from the stored text.
+    for (const memory of tx.forgotten) lead.push(`Forgot the memory: ${memory.text}`);
+    if (tx.nothingToForget) lead.push("There is no memory to forget: the last reply neither saved nor used one.");
+    // A question about a memory to drop at the limit names none in asked_memory_ids (ADR-050/C-004).
     const memoryOutcome =
       askedMemoryIds.length > 0
         ? "asked_memory_conflict"
-        : tx.replacedMemories.length > 0
-          ? "replaced"
-          : tx.savedMemories.some((memory) => memory.origin === "stated")
-            ? "stated_saved"
-            : tx.savedMemories.length > 0
-              ? "noticed_saved"
-              : null;
+        : tx.askedLimit
+          ? "asked_memory_limit"
+          : tx.replacedMemories.length > 0
+            ? "replaced"
+            : tx.forgotten.length > 0
+              ? "forgotten"
+              : tx.nothingToForget
+                ? "nothing_to_forget"
+                : tx.savedMemories.some((memory) => memory.origin === "stated")
+                  ? "stated_saved"
+                  : tx.savedMemories.length > 0
+                    ? "noticed_saved"
+                    : null;
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
     let plannedTotals: DayResult | null = null;

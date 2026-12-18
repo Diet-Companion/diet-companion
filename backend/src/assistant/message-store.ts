@@ -27,10 +27,20 @@ export type UndoRecord =
     }
   /** The pending conflict this reply asked about: the memories it names (ADR-036/C-005). It reverses nothing. */
   | { kind: "conflict_asked"; memory_ids: string[] }
+  /** The reply asked which memory to drop because 100 are kept; the next replace_memory may use it (ADR-036/C-002). Reverses nothing. */
+  | { kind: "limit_asked" }
+  /** A memory this reply deleted on 'forget that'; the undo puts it back (ADR-036/C-003). */
+  | {
+      kind: "memory_forgotten";
+      memory: { id: string; text: string; origin: "stated" | "noticed"; created_at: string };
+    }
   | { kind: "undid"; reply_id: string };
 
 /** The largest text of one memory: a starting value, as no source states it yet (ADR-036, A-129). */
 export const MAX_MEMORY_TEXT = 500;
+
+/** The most memories the assistant keeps (REQ-032 scope, ADR-036/C-002). */
+export const MEMORY_LIMIT = 100;
 
 /** One memory as stored (ADR-036/C-001, IF-001@2.6.0 Memory). */
 export interface StoredMemory {
@@ -94,6 +104,8 @@ export interface MessageHandle {
   softDeleteProduct(id: string, at: Date): Promise<boolean>;
   /** Saves a stated memory in the same transaction (ADR-036/C-003). The row goes with the transaction on a rollback. */
   saveMemory(text: string, at: Date, origin?: StoredMemory["origin"]): Promise<StoredMemory>;
+  /** Takes the memory lock until the transaction ends, so two messages cannot both pass the limit (ADR-036/C-002). */
+  lockMemories(): Promise<void>;
   /** Every memory as this transaction sees it, oldest first, so one this message just saved counts. */
   listMemories(): Promise<StoredMemory[]>;
   /** Deletes a memory; true when it was there. Used by an undo (ADR-036/C-003). */

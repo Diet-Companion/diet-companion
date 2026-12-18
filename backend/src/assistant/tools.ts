@@ -6,7 +6,7 @@ import { MAX_PLAN_PROPOSALS, NO_PLAN_FOUND, noFitReason, planState, readPlanStat
 import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
-import { OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
+import { MemoryLimitError, OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
 import { MAX_MEMORY_TEXT } from "./message-store.js";
 import type { NoticedCandidate } from "./noticed.js";
 import {
@@ -261,6 +261,7 @@ async function undoLast(ctx: ToolContext, input: unknown): Promise<ToolResult> {
     ctx.tx.savedIds.length > 0 ||
     ctx.tx.savedProductIds.length > 0 ||
     ctx.tx.savedMemories.length > 0 ||
+    ctx.tx.forgotten.length > 0 ||
     ctx.tx.changeRefusal !== undefined ||
     ctx.tx.plannedIds.length > 0;
   if (changeDone(ctx) || wrote) return refusal({ error: "change.one_per_message" });
@@ -930,13 +931,20 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
   const text = input.text.trim();
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
   // A message that asked which memory to keep saves nothing until the Owner answers (REQ-032/AC-005, ADR-036/C-005).
-  if (ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.forgotten.length > 0) return refusal({ error: "memory.conflict_pending" });
   try {
     const saved = await ctx.tx.saveMemory(text);
     return result({ saved_memory_id: saved.id });
-  } catch {
-    throw new SaveFailedError("a save failed");
+  } catch (error) {
+    return limitRefusal(ctx, error);
   }
+}
+
+/** The refusal of a save at the limit of 100: nothing is saved and the reply asks which to drop (ADR-036/C-002). */
+function limitRefusal(ctx: ToolContext, error: unknown): ToolResult {
+  if (!(error instanceof MemoryLimitError)) throw new SaveFailedError("a save failed");
+  ctx.tx.askLimit();
+  return refusal({ error: "memory.limit_reached" });
 }
 
 /**
@@ -956,8 +964,8 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
   try {
     const saved = await ctx.tx.saveMemory(candidate.text, "noticed");
     return result({ saved_memory_id: saved.id });
-  } catch {
-    throw new SaveFailedError("a save failed");
+  } catch (error) {
+    return limitRefusal(ctx, error);
   }
 }
 
@@ -1005,17 +1013,50 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
   }
   const text = input.text.trim();
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
-  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.replacedMemories.length > 0) {
+  if (
+    ctx.tx.askedMemoryIds !== undefined ||
+    ctx.tx.askedLimit ||
+    ctx.tx.replacedMemories.length > 0 ||
+    ctx.tx.forgotten.length > 0
+  ) {
     return refusal({ error: "memory.conflict_pending" });
   }
   try {
-    if (!(await ctx.tx.pendingConflict()).includes(input.old_memory_id)) return refusal({ error: "memory.conflict_pending" });
+    // Allowed for a memory the newest reply asked about, or for any memory once it asked which to drop at the limit
+    // (REQ-032/AC-008, ADR-036/C-002, C-005).
+    const allowed = (await ctx.tx.pendingConflict()).includes(input.old_memory_id) || (await ctx.tx.pendingLimit());
+    if (!allowed) return refusal({ error: "memory.conflict_pending" });
     const done = await ctx.tx.replaceMemory(text, input.old_memory_id);
     if (!done) return refusal({ error: "memory.not_found" });
     return result({ saved_memory_id: done.saved.id, removed_memory_id: done.old.id });
   } catch {
     throw new SaveFailedError("a save failed");
   }
+}
+
+/**
+ * forget_memory (REQ-032/AC-013, AC-014, ADR-036/C-003): no input. The server deletes the memory the newest reply of today's
+ * conversation saved; the model never names a memory. With none to forget it deletes nothing and the reply says so.
+ */
+async function forgetMemory(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
+  if (
+    ctx.tx.savedMemories.length > 0 ||
+    ctx.tx.replacedMemories.length > 0 ||
+    ctx.tx.askedMemoryIds !== undefined ||
+    ctx.tx.askedLimit ||
+    ctx.tx.forgotten.length > 0
+  ) {
+    return refusal({ error: "change.one_per_message" });
+  }
+  try {
+    const gone = await ctx.tx.forgetMemory();
+    if (gone) return result({ removed_memory_id: gone.id });
+  } catch {
+    throw new SaveFailedError("a save failed");
+  }
+  ctx.tx.nothingToForget = true;
+  return refusal({ error: "memory.nothing_to_forget" });
 }
 
 /** Runs one tool by its fixed name. An unknown name or an input that does not fit the schema is an error result. */
@@ -1038,5 +1079,6 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "list_memories") return listMemories(ctx, input);
   if (name === "ask_conflict") return askConflict(ctx, input);
   if (name === "replace_memory") return replaceMemory(ctx, input);
+  if (name === "forget_memory") return forgetMemory(ctx, input);
   return refusal({ error: "tool.unknown" });
 }

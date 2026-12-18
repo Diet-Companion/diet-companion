@@ -1,10 +1,13 @@
 import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
 import { DayClosedError, sortEntries, type EntryKind, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
-import type { MessageHandle, MessageStore, StoredMemory, UndoRecord } from "./message-store.js";
+import { MEMORY_LIMIT, type MessageHandle, type MessageStore, type StoredMemory, type UndoRecord } from "./message-store.js";
 import type { NoFitReason } from "./plan-day.js";
 
 class RolledBack extends Error {}
+
+/** A memory save at the limit of 100: nothing is saved (ADR-036/C-002, memory.limit_reached). */
+export class MemoryLimitError extends Error {}
 
 /** A message names a second day for its entries: one message logs to one day (ADR-046/C-015). */
 export class OneDayPerMessageError extends Error {}
@@ -34,6 +37,8 @@ export interface UndoneReply {
   restored?: string[];
   /** The memories deleted now, because the reply being undone had saved them (ADR-036/C-003). */
   memoryIds?: string[];
+  /** The memories put back now, because the reply being undone had forgotten them (ADR-036/C-003). */
+  memoryRestoredIds?: string[];
 }
 
 export type UndoAnswer =
@@ -65,6 +70,12 @@ export class MessageTransaction {
   readonly replacedMemories: Array<{ saved: StoredMemory; old: StoredMemory }> = [];
   /** The ids of the memories a conflict question of this message names (REQ-032/AC-005); undefined when it asked none. */
   askedMemoryIds: string[] | undefined;
+  /** True once this message's reply asks which memory to drop at the limit of 100 (REQ-032/AC-008). */
+  askedLimit = false;
+  /** The memories this message deleted on 'forget that' (REQ-032/AC-013). */
+  readonly forgotten: StoredMemory[] = [];
+  /** True once forget_memory found no memory to delete (REQ-032/AC-014). */
+  nothingToForget = false;
   /** Plain lines the server adds to the reply, such as a closed day (REQ-026/AC-012, AC-013, AC-015). */
   readonly notices: string[] = [];
   /** The inverse of every write of this message, in order; flushUndo stores them with the reply's id (ADR-034/C-014). */
@@ -304,6 +315,9 @@ export class MessageTransaction {
    */
   async saveMemory(text: string, origin: StoredMemory["origin"] = "stated"): Promise<StoredMemory> {
     const handle = await this.open();
+    // The count is read under the memory lock, in this transaction, so two messages cannot pass the limit (ADR-036/C-002).
+    await handle.lockMemories();
+    if ((await handle.listMemories()).length >= MEMORY_LIMIT) throw new MemoryLimitError();
     const saved = await handle.saveMemory(text, this.at, origin);
     this.savedMemories.push(saved);
     this.undoRecords.push({ kind: "memory_created", memory_id: saved.id });
@@ -316,6 +330,7 @@ export class MessageTransaction {
    */
   async replaceMemory(text: string, oldId: string): Promise<{ saved: StoredMemory; old: StoredMemory } | undefined> {
     const handle = await this.open();
+    await handle.lockMemories();
     const old = (await handle.listMemories()).find((memory) => memory.id === oldId);
     if (!old) return undefined;
     const saved = await handle.saveMemory(text, this.at);
@@ -344,11 +359,55 @@ export class MessageTransaction {
    * (or was undone). A replace is allowed only for a memory named here (ADR-036/C-005).
    */
   async pendingConflict(): Promise<string[]> {
+    const records = await this.newestReplyRecords();
+    return records.flatMap((record) => (record.kind === "conflict_asked" ? record.memory_ids : []));
+  }
+
+  /** The undo records of the newest reply of today's conversation; [] when there is none or it was undone. */
+  private async newestReplyRecords(): Promise<UndoRecord[]> {
     const newest = this.undoReplyIds[this.undoReplyIds.length - 1];
     if (newest === undefined) return [];
     const { rows, undone } = await (await this.open()).readUndo([newest]);
     if (undone.includes(newest)) return [];
-    return rows.flatMap((row) => (row.reply_id === newest && row.record.kind === "conflict_asked" ? row.record.memory_ids : []));
+    return rows.filter((row) => row.reply_id === newest).map((row) => row.record);
+  }
+
+  /**
+   * Records that this message's reply asks which memory to drop, because 100 are kept (ADR-036/C-002). It saves and
+   * changes nothing; the next message's replace_memory may then name the memory the Owner chose.
+   */
+  askLimit(): void {
+    if (this.askedLimit) return;
+    this.askedLimit = true;
+    this.undoRecords.push({ kind: "limit_asked" });
+  }
+
+  /** True when the newest reply of today asked which memory to drop at the limit (ADR-036/C-002). */
+  async pendingLimit(): Promise<boolean> {
+    return (await this.newestReplyRecords()).some((record) => record.kind === "limit_asked");
+  }
+
+  /**
+   * 'Forget that' (ADR-036/C-003, REQ-032/AC-013, AC-014): deletes the memory the newest reply of today's conversation
+   * saved, in this message's transaction, and records its inverse. Returns undefined, changing nothing, when that reply
+   * saved none (or was undone, or its memory is already gone).
+   */
+  async forgetMemory(): Promise<StoredMemory | undefined> {
+    const records = await this.newestReplyRecords();
+    const ids = records.flatMap((record) =>
+      record.kind === "memory_created" || record.kind === "memory_replaced" ? [record.memory_id] : [],
+    );
+    const id = ids[ids.length - 1];
+    if (id === undefined) return undefined;
+    const handle = await this.open();
+    const found = (await handle.listMemories()).find((memory) => memory.id === id);
+    if (!found || !(await handle.deleteMemory(id))) return undefined;
+    this.forgotten.push(found);
+    this.undoRecords.push({
+      kind: "memory_forgotten",
+      memory: { id: found.id, text: found.text, origin: found.origin, created_at: found.created_at.toISOString() },
+    });
+    return found;
   }
 
   /**
@@ -406,8 +465,8 @@ export class MessageTransaction {
     const handle = await this.open();
     const { rows, undone } = await handle.readUndo(this.undoReplyIds);
     const done = new Set(undone);
-    // A conflict question reverses nothing, so a reply that only asked is passed over (REQ-027).
-    const reversible = rows.filter((row) => row.record.kind !== "conflict_asked");
+    // A question reverses nothing, so a reply that only asked is passed over (REQ-027).
+    const reversible = rows.filter((row) => row.record.kind !== "conflict_asked" && row.record.kind !== "limit_asked");
     const target = [...this.undoReplyIds].reverse().find((id) => !done.has(id) && reversible.some((row) => row.reply_id === id));
     if (target === undefined) return { refusal: "nothing_to_undo" };
     const records = reversible.filter((row) => row.reply_id === target).map((row) => row.record);
@@ -474,6 +533,10 @@ export class MessageTransaction {
       if (record.kind === "memory_replaced" && (await handle.deleteMemory(record.memory_id))) {
         (answer.memoryIds ??= []).push(record.memory_id);
         await handle.restoreMemory({ ...record.old, created_at: new Date(record.old.created_at) });
+      }
+      if (record.kind === "memory_forgotten") {
+        await handle.restoreMemory({ ...record.memory, created_at: new Date(record.memory.created_at) });
+        (answer.memoryRestoredIds ??= []).push(record.memory.id);
       }
     }
     this.undoRecords.push({ kind: "undid", reply_id: target });
