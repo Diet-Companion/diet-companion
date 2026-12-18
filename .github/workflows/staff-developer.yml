@@ -80,7 +80,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: 4101b888c65b4b7198fd01f53c9abde4a61869b1
+  STAFF_SHA: c8ee76673ebc8d4ca8748b20b4ee777795d7217b
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -533,6 +533,7 @@ jobs:
       # from the default branch. dev-meta.json is the harness-made part the later jobs may read.
       - name: Bundle readiness and the code-map entry
         env:
+          GH_TOKEN: ${{ github.token }}   # reads the operator comments the ticket cites
           CHECKED_VERSION: ${{ needs.start.outputs.ticket_version }}
         run: |
           python staff/harness/dev_bundle.py \
@@ -540,7 +541,10 @@ jobs:
             --product-dir product \
             --areas product/.staff/areas.yml \
             --code-map-schema staff/plugins/staff-engineering/schemas/code-map.schema.json \
+            --repo "$GITHUB_REPOSITORY" --operators staff/governance/operators.yml \
             --meta-out "$WORK/out/dev-meta.json"
+          # The cited operator decisions are fetched here (S-DEV-023), so the input is redaction-checked again.
+          python staff/harness/redact_check.py --in "$WORK/input/input.json" --reason input_redaction
           # The model sees exactly the text the start gate checked (S-DEV-051).
           if [ -n "$CHECKED_VERSION" ] && [ "$(jq -r '.ticket_version' "$WORK/out/dev-meta.json")" != "$CHECKED_VERSION" ]; then
             echo input_invalid > "$STAFF_REASON_FILE"
