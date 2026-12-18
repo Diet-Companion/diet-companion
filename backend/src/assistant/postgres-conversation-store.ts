@@ -50,6 +50,27 @@ export class PostgresConversationStore implements ConversationStore {
     return { owner: this.newId(), reply: this.newId() };
   }
 
+  /** One idempotent transaction: undo rows of the replies, then the conversations (messages cascade) (ADR-043/C-001). */
+  async deleteBefore(firstKeptDay: string): Promise<number> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `DELETE FROM assistant_undo WHERE reply_id IN (
+           SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.day < $1::date)`,
+        [firstKeptDay],
+      );
+      const removed = await client.query("DELETE FROM conversations WHERE day < $1::date", [firstKeptDay]);
+      await client.query("COMMIT");
+      return removed.rowCount ?? 0;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /** One short transaction: the day's conversation is created when missing, then the two messages get the next sequences. */
   async append(
     day: string,

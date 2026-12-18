@@ -28,12 +28,30 @@ export interface ConversationStore {
    * id (ADR-034/C-013, C-014). Pass them to append. A message that wrote nothing never reserves.
    */
   reserveIds(): { owner: string; reply: string };
+  /**
+   * Deletes every conversation whose day is before `firstKeptDay` (YYYY-MM-DD), with its messages and undo rows, in one
+   * transaction. Idempotent. Only sending a message calls it (ADR-043/C-003). Gives the number of conversations deleted.
+   */
+  deleteBefore(firstKeptDay: string): Promise<number>;
   /** Stores the Owner message and the reply; gives the reply's number in the day's conversation, from 1. */
   append(
     day: string,
     owner: { text: string; at: Date; id?: string | undefined },
     reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
   ): Promise<{ replyNumber: number }>;
+}
+
+/** How many days after its date a conversation stays readable: through D+30, gone from D+31 (REQ-033/AC-023, AC-024). */
+export const RETENTION_DAYS = 30;
+
+/**
+ * The oldest day still readable when today is `today` (YYYY-MM-DD, the ADR-016 day function): today minus 30 days
+ * (ADR-043/C-002). Ordinary 24-hour days are assumed; daylight-saving days are out of scope (REQ-033).
+ */
+export function oldestReadableDay(today: string): string {
+  const [year, month, day] = today.split("-").map(Number) as [number, number, number];
+  const moment = new Date(Date.UTC(year, month - 1, day - RETENTION_DAYS));
+  return moment.toISOString().slice(0, 10);
 }
 
 /** The in-memory conversation store: conversations by date. */
@@ -58,6 +76,17 @@ export class InMemoryConversationStore implements ConversationStore {
 
   reserveIds(): { owner: string; reply: string } {
     return { owner: this.newId(), reply: this.newId() };
+  }
+
+  async deleteBefore(firstKeptDay: string): Promise<number> {
+    let deleted = 0;
+    for (const day of [...this.days.keys()]) {
+      if (day < firstKeptDay) {
+        this.days.delete(day);
+        deleted += 1;
+      }
+    }
+    return deleted;
   }
 
   async append(
