@@ -120,4 +120,8 @@ export interface MessageStore {
   run<T>(day: string, at: Date, work: (handle: MessageHandle) => Promise<T>): Promise<T>;
   /** Every committed memory, oldest first, read outside any message transaction. */
   listMemories(): Promise<StoredMemory[]>;
+  /** Changes the text of a memory and nothing else, not even created_at (IF-001@2.6.0 editMemory). Undefined when unknown. */
+  editMemory(id: string, text: string, at: Date): Promise<StoredMemory | undefined>;
+  /** Deletes a memory outside any message transaction (IF-001@2.6.0 deleteMemory). True when it was there. */
+  removeMemory(id: string): Promise<boolean>;
 }
