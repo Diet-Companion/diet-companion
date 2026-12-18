@@ -85,7 +85,7 @@ export class MessageTransaction {
   /** The ids of the plan entries of today that this message saved (REQ-028). A message that plans logs and undoes nothing. */
   readonly plannedIds: string[] = [];
   /** Why the planning tools saved nothing, when they answered one of these outcomes (REQ-028, IF-001 AssistantOutcome). */
-  planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | undefined;
+  planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | "day_not_plannable" | undefined;
   /** How many proposed plans plan_today has checked in this message. */
   planChecked = 0;
   private planOpened = false;

@@ -335,7 +335,13 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       tx.undoRefusal === "day_closed" ||
       (undone?.day !== undefined && !undonePlan);
     const planned = tx.plannedIds.length > 0;
-    const screenRef = pointsToLog ? `log:${loggedDay}` : planned || undonePlan ? `plan:${undone?.day ?? today}` : null;
+    // A closed today that planning refused points to its plan screen (REQ-028/AC-039).
+    const planRefusedClosed = tx.planOutcome === "day_closed" && outcome === "day_closed";
+    const screenRef = pointsToLog
+      ? `log:${loggedDay}`
+      : planned || undonePlan || planRefusedClosed
+        ? `plan:${undone?.day ?? today}`
+        : null;
     const lead = undone ? await undoLines(deps, undone) : [];
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
