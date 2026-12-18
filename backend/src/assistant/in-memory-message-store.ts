@@ -138,6 +138,8 @@ export class InMemoryMessageStore implements MessageStore {
         });
         return memory;
       },
+      // One process, no concurrent transaction to wait for.
+      lockMemories: async () => undefined,
       listMemories: async () => [...this.memories],
       deleteMemory: async (id) => {
         const found = this.memories.find((item) => item.id === id);

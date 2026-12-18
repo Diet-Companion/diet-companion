@@ -105,6 +105,9 @@ export class PostgresMessageStore implements MessageStore {
           );
           return { id, text, origin, created_at: savedAt };
         },
+        lockMemories: async () => {
+          await client.query("SELECT pg_advisory_xact_lock(hashtext('memories'))");
+        },
         // On this client, so a memory saved earlier in the same transaction is seen.
         listMemories: () => readMemories(client),
         deleteMemory: async (id) => {
