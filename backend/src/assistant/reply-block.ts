@@ -91,6 +91,7 @@ export async function plannedBlock(
   deps: PlanRouteDeps,
   day: string,
   plannedIds: readonly string[],
+  title: string = `Planned for ${day}:`,
 ): Promise<{ text: string; result: DayResult }> {
   const plan = await deps.plans.read(day, "plan");
   const lines: string[] = [];
@@ -99,7 +100,7 @@ export async function plannedBlock(
     if (entry) lines.push(await entryLine(deps, entry));
   }
   const result = await resultOf(deps, day, (await readPlanState(deps, day)).base);
-  const text = [`Planned for ${day}:`, ...lines, "", `Totals for ${day} with this plan:`, ...result.nutrients.map(totalLine)].join(
+  const text = [title, ...lines, "", `Totals for ${day} with this plan:`, ...result.nutrients.map(totalLine)].join(
     "\n",
   );
   return { text, result };

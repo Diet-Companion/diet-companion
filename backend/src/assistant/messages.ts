@@ -97,6 +97,10 @@ async function undoLines(deps: PlanRouteDeps, undone: UndoneReply): Promise<stri
       `${gone} ${gone === 1 ? "entry was" : "entries were"} already deleted, so ${gone === 1 ? "it was" : "they were"} left alone.`,
     );
   }
+  const restored = undone.restored?.length ?? 0;
+  if (restored > 0) {
+    lines.push(`${restored} planned ${restored === 1 ? "entry was" : "entries were"} put back, as the last reply had removed ${restored === 1 ? "it" : "them"}.`);
+  }
   const names: string[] = [];
   for (const id of undone.productIds) {
     try {
@@ -166,6 +170,7 @@ function replyOutcome(tx: MessageTransaction): string {
   if (tx.changedId !== undefined) return "changed";
   if (tx.undone !== undefined) return tx.undone.outcome;
   if (tx.plannedIds.length > 0) return "planned";
+  if (tx.adjustOutcome !== undefined) return tx.adjustOutcome;
   if (tx.savedIds.length > 0 || tx.savedProductIds.length > 0) return "saved";
   if (tx.undoRefusal !== undefined) return tx.undoRefusal;
   if (tx.changeRefusal !== undefined) return tx.changeRefusal;
@@ -339,11 +344,13 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       tx.undoRefusal === "day_closed" ||
       (undone?.day !== undefined && !undonePlan);
     const planned = tx.plannedIds.length > 0;
+    // An adjustment saved by adjust_plan (REQ-028/AC-027, AC-029) points to the plan screen like a plan does.
+    const adjusted = tx.adjustOutcome !== undefined;
     // A closed today that planning refused points to its plan screen (REQ-028/AC-039).
     const planRefusedClosed = tx.planOutcome === "day_closed" && outcome === "day_closed";
     const screenRef = pointsToLog
       ? `log:${loggedDay}`
-      : planned || undonePlan || planRefusedClosed
+      : planned || adjusted || undonePlan || planRefusedClosed
         ? `plan:${undone?.day ?? tx.planDay ?? today}`
         : null;
     const lead = undone ? await undoLines(deps, undone) : [];
@@ -353,6 +360,18 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     if (planned) {
       try {
         const block = await plannedBlock(deps, tx.planDay ?? today, tx.plannedIds);
+        lead.push(block.text);
+        plannedTotals = block.result;
+      } catch {
+        plannedTotals = null;
+      }
+    }
+    // The plan after an adjustment: the entries it saved and the totals against the ranges, so a nutrient outside its range
+    // shows how far (REQ-028/AC-027, AC-029, R-012).
+    if (adjusted) {
+      try {
+        const planDay = tx.planDay ?? today;
+        const block = await plannedBlock(deps, planDay, tx.adjustedIds, `Adjusted plan for ${planDay}, entries saved:`);
         lead.push(block.text);
         plannedTotals = block.result;
       } catch {
@@ -406,7 +425,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       changed_entry_id: changedId ?? null,
       removed_entry_ids: undone?.removed ?? [],
       already_gone_entry_ids: undone?.alreadyGone ?? [],
-      saved_entry_ids: planned ? tx.plannedIds : tx.savedIds,
+      saved_entry_ids: planned ? tx.plannedIds : adjusted ? tx.adjustedIds : tx.savedIds,
       totals,
       // Set only for no_plan_fits, copied from the plan tool's result and never from the model's text (ADR-048/C-001, C-002).
       reason: noFit?.reason ?? null,
