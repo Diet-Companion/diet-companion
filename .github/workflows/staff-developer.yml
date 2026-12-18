@@ -311,6 +311,8 @@ jobs:
       reasons: ${{ steps.start.outputs.reasons }}
       ticket_version: ${{ steps.start.outputs.ticket_version }}
       base_sha: ${{ steps.base.outputs.sha }}
+      # The attempt this job ran in. A rerun of failed jobs reuses this job and its artifacts, named with it.
+      attempt: ${{ github.run_attempt }}
     steps:
       # The full history: `go ahead` is compared with the sources of its time.
       - name: Check out the product at the default branch
@@ -397,7 +399,7 @@ jobs:
       - name: Download the waiting comment
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-waiting-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-waiting-${{ github.run_id }}-${{ needs.start.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/start
       - name: Mint the engineering App token (issues write, this repo only)
         id: app-token
@@ -435,6 +437,8 @@ jobs:
       reason: ${{ steps.result.outputs.reason }}
       proposed: ${{ steps.result.outputs.proposed }}
       stage: ${{ steps.stage.outputs.stage || '1' }}
+      # The attempt this job ran in. A rerun of failed jobs reuses this job and its artifacts, named with it.
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Prepare work directories
         run: |
@@ -876,6 +880,8 @@ jobs:
     outputs:
       base_sha: ${{ steps.base.outputs.sha }}
       dropped: ${{ steps.size.outputs.dropped || 'false' }}
+      # The attempt this job ran in. A rerun of failed jobs reuses this job and its artifacts, named with it.
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Prepare work directories
         run: |
@@ -921,7 +927,7 @@ jobs:
       - name: Download the validated output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-run-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-run-${{ github.run_id }}-${{ needs.read.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer/run
 
       - name: Apply the proposed files and run the generators
@@ -994,6 +1000,9 @@ jobs:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+      # The run ID of the attempt whose read job made the output, so the run record, the commits and the
+      # comments agree also when only failed jobs are rerun (S-GEN-029).
+      RUN_ID: ${{ github.run_id }}-${{ needs.read.outputs.attempt || github.run_attempt }}
     steps:
       - name: Prepare
         run: |
@@ -1007,17 +1016,17 @@ jobs:
       - name: Download the validated output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-run-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-run-${{ github.run_id }}-${{ needs.read.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer/run
       - name: Download the patch
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-patch-${{ github.run_id }}-${{ needs.work.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer/patch
       - name: Download the sandbox result
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-sandbox-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-sandbox-${{ github.run_id }}-${{ needs.work.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer/sandbox
 
       # Only the staff harness, fetched anonymously at the pinned commit.
@@ -1156,6 +1165,10 @@ jobs:
       CHECK_ROUND: ${{ needs.gate.outputs.check_round }}
       PUSHED: ${{ needs.publish.outputs.pushed || 'false' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+      # The run ID of the attempt whose read job made the output, so the run record, the commits and the
+      # comments agree also when only failed jobs are rerun (S-GEN-029).
+      RUN_ID: ${{ github.run_id }}-${{ needs.read.outputs.attempt || github.run_attempt }}
+      PATCH_ID: ${{ github.run_id }}-${{ needs.work.outputs.attempt || github.run_attempt }}
     outputs:
       # The sealed run record for the record job (S-DEVOPS-060). Ciphertext only, safe to print.
       ciphertext: ${{ steps.seal.outputs.ciphertext }}
@@ -1190,7 +1203,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-run-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-run-${{ github.run_id }}-${{ needs.read.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer
 
       # The file summary only, never the patch: the write stage doesn't read proposed code.
@@ -1199,7 +1212,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-patch-${{ github.run_id }}-${{ needs.work.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer/patch
 
       - name: Download the sandbox result
@@ -1207,7 +1220,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: developer-sandbox-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-sandbox-${{ github.run_id }}-${{ needs.work.outputs.attempt || github.run_attempt }}
           path: ${{ runner.temp }}/developer/sandbox
 
       # The same step as in the work job, on this job's own copies: the comment and the run record say what it did.
@@ -1230,7 +1243,7 @@ jobs:
           if [ "$OK" = true ] && [ -s "$WORK/validated.json" ]; then
             extra=()
             [ -s "$WORK/patch/applied.json" ] && extra+=(--applied "$WORK/patch/applied.json"
-                                                         --patch-artifact "developer-patch-$RUN_ID")
+                                                         --patch-artifact "developer-patch-$PATCH_ID")
             [ -s "$WORK/sandbox/sandbox.json" ] && extra+=(--sandbox "$WORK/sandbox/sandbox.json")
             case "$PR_NUMBER" in ''|*[!0-9]*) ;; *) extra+=(--pr-number "$PR_NUMBER") ;; esac
             case "$OPEN_PR" in ''|*[!0-9]*) ;; *) extra+=(--open-pr "$OPEN_PR") ;; esac
@@ -1291,7 +1304,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: developer-run-${{ github.run_id }}-${{ github.run_attempt }}
+          name: developer-run-${{ github.run_id }}-${{ needs.read.outputs.attempt || github.run_attempt }}
           path: |
             ${{ runner.temp }}/developer/run-record.json
             ${{ runner.temp }}/developer/validated.json
