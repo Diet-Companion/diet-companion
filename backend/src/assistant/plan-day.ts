@@ -38,6 +38,48 @@ export async function maximumsReached(deps: PlanRouteDeps, day: string, state: P
   return logged.nutrients.filter((n) => n.maximum !== null && n.total >= n.maximum).map((n) => n.nutrient);
 }
 
+/** Why no plan fits, as IF-001@2.4.0 AssistantReply carries it (REQ-028/AC-021, AC-028, AC-032, AC-033; ADR-048/C-001). */
+export interface NoFitReason {
+  reason: "maximum_already_reached" | "protein_minimum_not_reachable";
+  nutrient: "calories" | "protein" | "fat";
+  /** Composed by the server; non-empty whenever the reason is protein_minimum_not_reachable. Null for a reached maximum. */
+  suggestion: string | null;
+}
+
+/** The order the operator chose for several maximums reached at once: calories, then protein, then fat (ticket #527). */
+const MAXIMUM_ORDER = ["calories", "protein", "fat"] as const;
+
+/**
+ * Why no plan can fit the day, or undefined when none of the two cases holds. A maximum already reached by the logged
+ * totals comes first, the first of calories, protein, fat in that order; the protein minimum is the reason only when no
+ * maximum is reached (operator decision on #527, R-035).
+ */
+export async function noFitReason(deps: PlanRouteDeps, day: string, state: PlanState): Promise<NoFitReason | undefined> {
+  const reached = await maximumsReached(deps, day, state);
+  for (const nutrient of MAXIMUM_ORDER) {
+    if (reached.includes(nutrient)) return { reason: "maximum_already_reached", nutrient, suggestion: null };
+  }
+  const nutrients = (await resultOf(deps, day, state.base)).nutrients;
+  const calories = nutrients.find((n) => n.nutrient === "calories");
+  const protein = nutrients.find((n) => n.nutrient === "protein");
+  if (!calories || !protein || calories.maximum === null || protein.minimum === null) return undefined;
+  // The most protein per calorie any selectable product offers; a product with protein and no calories has no limit.
+  let best = 0;
+  for (const { product } of await deps.products.listByState("selectable")) {
+    if (product.protein <= 0) continue;
+    if (product.calories <= 0) return undefined;
+    best = Math.max(best, product.protein / product.calories);
+  }
+  const room = Math.max(0, calories.maximum - calories.total);
+  const reachable = protein.total + room * best;
+  if (reachable >= protein.minimum) return undefined;
+  const suggestion =
+    `Even all the ${room} kcal left under the calorie maximum would give at most ${Math.floor(reachable)} g protein, ` +
+    `below the ${protein.minimum} g protein minimum. Add or buy a product with more protein per calorie, ` +
+    "or change the protein minimum or the calorie maximum.";
+  return { reason: "protein_minimum_not_reachable", nutrient: "protein", suggestion };
+}
+
 /** The committed state of a day, with whether the day is closed. Only for reads that no write of the message precedes. */
 export async function readPlanState(deps: PlanRouteDeps, day: string): Promise<PlanState & { closed: boolean }> {
   const log = await deps.plans.read(day, "log");
