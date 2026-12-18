@@ -2,7 +2,7 @@ import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-
 import type { PlanningNotesStore } from "../planning-notes-store.js";
 import { DayClosedError, isMeal, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NutrientResult } from "../totals.js";
-import { MAX_PLAN_PROPOSALS, maximumsReached, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
+import { MAX_PLAN_PROPOSALS, noFitReason, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
 import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
@@ -626,13 +626,16 @@ async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult
     ctx.tx.planOutcome = "nothing_left_to_plan";
     return result({ open_meals: [], note: "Every meal of the day is logged or planned. Nothing is left to plan." });
   }
-  const reached = await maximumsReached(ctx.deps, day, state);
-  if (reached.length > 0) {
+  const noFit = await noFitReason(ctx.deps, day, state);
+  if (noFit) {
     ctx.tx.planOutcome = "no_plan_fits";
+    ctx.tx.planReason = noFit;
     return result({
       open_meals: state.open,
-      maximum_reached: reached,
-      note: "A maximum is already reached or exceeded. Nothing can be planned.",
+      reason: noFit.reason,
+      reason_nutrient: noFit.nutrient,
+      suggestion: noFit.suggestion,
+      note: "No plan can fit. Nothing can be planned.",
     });
   }
   const nutrients = (await resultOf(ctx.deps, day, state.base)).nutrients;
@@ -703,10 +706,15 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
     return result({ open_meals: [], note: "Every meal of the day is logged or planned. Nothing was saved." });
   }
   // R-035: a logged total at or over a maximum saves no plan entry.
-  const reached = await maximumsReached(ctx.deps, day, state);
-  if (reached.length > 0) {
+  const noFit = await noFitReason(ctx.deps, day, state);
+  if (noFit) {
     ctx.tx.planOutcome = "no_plan_fits";
-    return refusal({ error: "plan.maximum_reached", nutrients: reached });
+    ctx.tx.planReason = noFit;
+    return refusal(
+      noFit.reason === "maximum_already_reached"
+        ? { error: "plan.maximum_reached", nutrients: [noFit.nutrient], reason: noFit.reason, reason_nutrient: noFit.nutrient }
+        : { error: "plan.protein_minimum_not_reachable", reason: noFit.reason, suggestion: noFit.suggestion },
+    );
   }
   const problems: Array<{ index?: number; meal?: string; reasons: string[] }> = [];
   for (const [index, entry] of raw.entries()) {
@@ -745,6 +753,7 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
     throw new SaveFailedError("a save failed");
   }
   ctx.tx.planOutcome = undefined;
+  ctx.tx.planReason = undefined;
   return result({ planned: saved, nutrients: nutrientAnswer(nutrients) });
 }
 

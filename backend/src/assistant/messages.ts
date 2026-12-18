@@ -326,6 +326,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // The entries went to one day, today unless the message named an earlier one (REQ-026/AC-014).
     // An undo works on the day of the reply it reversed, or points to that day when it is closed (REQ-027/AC-018).
     const outcome = replyOutcome(tx);
+    const noFit = outcome === "no_plan_fits" ? tx.planReason : undefined;
     const loggedDay = tx.entryDay ?? today;
     const undone = tx.undone;
     const changedId = tx.changedId ?? undone?.changedId;
@@ -407,6 +408,10 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       already_gone_entry_ids: undone?.alreadyGone ?? [],
       saved_entry_ids: planned ? tx.plannedIds : tx.savedIds,
       totals,
+      // Set only for no_plan_fits, copied from the plan tool's result and never from the model's text (ADR-048/C-001, C-002).
+      reason: noFit?.reason ?? null,
+      reason_nutrient: noFit?.nutrient ?? null,
+      suggestion: noFit?.suggestion ?? null,
     });
   });
 }

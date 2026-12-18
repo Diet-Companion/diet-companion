@@ -2,6 +2,7 @@ import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from 
 import { DayClosedError, sortEntries, type EntryKind, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
 import type { MessageHandle, MessageStore, UndoRecord } from "./message-store.js";
+import type { NoFitReason } from "./plan-day.js";
 
 class RolledBack extends Error {}
 
@@ -86,6 +87,8 @@ export class MessageTransaction {
   readonly plannedIds: string[] = [];
   /** Why the planning tools saved nothing, when they answered one of these outcomes (REQ-028, IF-001 AssistantOutcome). */
   planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | "day_not_plannable" | undefined;
+  /** Why no plan fits, set with planOutcome no_plan_fits by the plan tools; the reply copies it (ADR-048/C-001). */
+  planReason: NoFitReason | undefined;
   /** How many proposed plans plan_today has checked in this message. */
   planChecked = 0;
   /** The day this message plans (today or tomorrow), once a planning call has opened it. */
