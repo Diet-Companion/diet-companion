@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  STAFF_SHA: d130b371876598f9c906c83046b9c4ed86622c7e     # the same pin as in staff-ticket-review-run.yml
+  STAFF_SHA: f4ffe5948896dec6947c039a33839100f2b32b08     # the same pin as in staff-ticket-review-run.yml
   STAFF_REPO: Diet-Companion/staff
 
 jobs:
