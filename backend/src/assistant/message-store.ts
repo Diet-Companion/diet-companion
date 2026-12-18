@@ -29,6 +29,8 @@ export type UndoRecord =
   | { kind: "conflict_asked"; memory_ids: string[] }
   /** The reply asked which memory to drop because 100 are kept; the next replace_memory may use it (ADR-036/C-002). Reverses nothing. */
   | { kind: "limit_asked" }
+  /** The reply asked which to keep, a planning note or the Owner's new fact; the next answer_note_conflict may use it (REQ-032/AC-007). Reverses nothing. */
+  | { kind: "note_conflict_asked" }
   /** A memory this reply deleted on 'forget that'; the undo puts it back (ADR-036/C-003). */
   | {
       kind: "memory_forgotten";

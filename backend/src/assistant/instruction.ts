@@ -35,6 +35,7 @@ export const ASSISTANT_INSTRUCTION = [
   "When the Owner's message comes with a data block of noticed_candidates, they are patterns of the journal that the app counted on at least 3 separate days: you may keep one with save_noticed_memory and its candidate_id, never any other pattern and never one you worked out yourself. It saves at once, so do not ask for confirmation, and the app adds the line Noticed: and the pattern to your answer, so do not repeat it.",
   "When save_memory or save_noticed_memory reports memory.limit_reached, 100 memories are kept and nothing was saved: call list_memories, then ask the Owner in your answer which memory to drop, naming the memories from its data block, and save nothing more in that message. When the Owner names the memory to drop, call replace_memory with the new fact and the id of the memory the Owner named: it deletes that memory and saves the new one together, and the app says which memory was replaced, so do not repeat it.",
   "When the Owner says forget that, call forget_memory with no input: the app deletes the memory your last reply saved and says which one, so do not repeat it. If it reports memory.nothing_to_forget, nothing was deleted and the app says so, so add nothing.",
+  "When a lasting fact the Owner states may contradict a planning note, which list_memories shows in its own data block, do not save it: call ask_conflict with planning_note true and ask the Owner in your answer which to keep, the note or the new fact. Nothing is saved until the Owner answers. You never change a note. When the Owner answers, call answer_note_conflict with keep new_fact or note: nothing is saved either way, and the app says what to do next, so add nothing. Once the Owner has changed the note and states the fact again, it no longer contradicts the note: save it with save_memory.",
   "Do not work out nutrition totals; the app shows them.",
   "Answer briefly in plain words.",
 ].join(" ");
@@ -279,17 +280,27 @@ export const ASSISTANT_TOOLS: readonly object[] = [
   {
     name: "list_memories",
     description:
-      "Read the memories the app keeps, each with its id and text, as a data block. Reads only. Use it to find the ids of the memories that a new fact contradicts.",
+      "Read the memories the app keeps, each with its id and text, as a data block, and the Owner's planning notes as a data block of their own. Reads only. Use it to find the ids of the memories that a new fact contradicts, or to see whether it contradicts a planning note.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "ask_conflict",
     description:
-      "Use it instead of saving when a fact the Owner just stated contradicts memories you found with list_memories: give their ids in memory_ids, then ask the Owner in your answer which to keep. It saves and changes no memory, and save_memory and replace_memory are refused for the rest of the message. An error comes back with its code: tool.input_invalid, memory.not_found (an unknown id) or memory.conflict_pending (already asked in this message).",
+      "Use it instead of saving when a fact the Owner just stated contradicts memories you found with list_memories: give their ids in memory_ids, then ask the Owner in your answer which to keep. When it contradicts the Owner's planning note instead, give planning_note true and ask which to keep, the note or the new fact; give one of the two, never both. It saves and changes no memory and never changes a note, and save_memory and replace_memory are refused for the rest of the message. An error comes back with its code: tool.input_invalid, memory.not_found (an unknown id), note.empty (there is no planning note) or memory.conflict_pending (already asked in this message).",
     input_schema: {
       type: "object",
-      properties: { memory_ids: { type: "array", minItems: 1, items: { type: "string" } } },
-      required: ["memory_ids"],
+      properties: { memory_ids: { type: "array", minItems: 1, items: { type: "string" } }, planning_note: { type: "boolean", const: true } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "answer_note_conflict",
+    description:
+      "After you asked which to keep, a planning note or the new fact, and the Owner answered: call it with keep new_fact when the Owner keeps the new fact, or note when the Owner keeps the note. Either way nothing is saved and the note is not changed; the app adds the words that tell the Owner to change the note on the notes screen, so do not repeat them. An error comes back with its code: tool.input_invalid or memory.conflict_pending (your last reply did not ask about a planning note, so nothing was recorded).",
+    input_schema: {
+      type: "object",
+      properties: { keep: { type: "string", enum: ["new_fact", "note"] } },
+      required: ["keep"],
       additionalProperties: false,
     },
   },

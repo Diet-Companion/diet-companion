@@ -386,23 +386,34 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // 'Forget that' says which memory it deleted, or that there was none (REQ-032/AC-013, AC-014), from the stored text.
     for (const memory of tx.forgotten) lead.push(`Forgot the memory: ${memory.text}`);
     if (tx.nothingToForget) lead.push("There is no memory to forget: the last reply neither saved nor used one.");
-    // A question about a memory to drop at the limit names none in asked_memory_ids (ADR-050/C-004).
+    // The Owner's answer to a question about a planning note: nothing is saved and the note stays as it is (REQ-032/AC-016, AC-018).
+    if (tx.noteAnswer === "change_advised") {
+      lead.push("Nothing was saved and your planning note is unchanged. To keep the new fact, change the note on the notes screen first; once it is changed, tell me the fact again and I will remember it.");
+    }
+    if (tx.noteAnswer === "kept") lead.push("Nothing was saved and your planning note is unchanged.");
+    // A question about a memory to drop at the limit, or about a planning note, names none in asked_memory_ids (ADR-050/C-004).
     const memoryOutcome =
       askedMemoryIds.length > 0
         ? "asked_memory_conflict"
-        : tx.askedLimit
-          ? "asked_memory_limit"
-          : tx.replacedMemories.length > 0
-            ? "replaced"
-            : tx.forgotten.length > 0
-              ? "forgotten"
-              : tx.nothingToForget
-                ? "nothing_to_forget"
-                : tx.savedMemories.some((memory) => memory.origin === "stated")
-                  ? "stated_saved"
-                  : tx.savedMemories.length > 0
-                    ? "noticed_saved"
-                    : null;
+        : tx.askedNote
+          ? "asked_note_conflict"
+          : tx.noteAnswer === "change_advised"
+            ? "note_change_advised"
+            : tx.noteAnswer === "kept"
+              ? "note_kept"
+              : tx.askedLimit
+                ? "asked_memory_limit"
+                : tx.replacedMemories.length > 0
+                  ? "replaced"
+                  : tx.forgotten.length > 0
+                    ? "forgotten"
+                    : tx.nothingToForget
+                      ? "nothing_to_forget"
+                      : tx.savedMemories.some((memory) => memory.origin === "stated")
+                        ? "stated_saved"
+                        : tx.savedMemories.length > 0
+                          ? "noticed_saved"
+                          : null;
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
     let plannedTotals: DayResult | null = null;
