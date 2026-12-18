@@ -19,6 +19,11 @@ export interface ConversationStore {
   /** The days that have a stored conversation, newest first, each with its message count. Never deletes. */
   listDays(): Promise<Array<{ date: string; message_count: number }>>;
   /**
+   * Deletes every conversation with its messages and undo rows, in one transaction (ADR-043/C-001, C-004). Memories,
+   * entries and products stay. With no conversation it changes nothing.
+   */
+  deleteAll(): Promise<void>;
+  /**
    * Reserves the ids of the next Owner message and its reply before the commit, so the undo rows can carry the reply's
    * id (ADR-034/C-013, C-014). Pass them to append. A message that wrote nothing never reserves.
    */
@@ -45,6 +50,10 @@ export class InMemoryConversationStore implements ConversationStore {
     return [...this.days.entries()]
       .map(([date, turns]) => ({ date, message_count: turns.length }))
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }
+
+  async deleteAll(): Promise<void> {
+    this.days.clear();
   }
 
   reserveIds(): { owner: string; reply: string } {

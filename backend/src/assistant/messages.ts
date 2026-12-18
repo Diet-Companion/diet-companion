@@ -195,6 +195,15 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     return reply.code(200).send({ items: await deps.conversations.listDays() });
   });
 
+  // deleteAssistantHistory: every conversation, today's included. Memories, entries and products stay (ADR-043/C-004).
+  app.delete("/assistant/conversations", async (request, reply) => {
+    if (!(await requireOwner(deps, request))) {
+      return sendError(request, reply, 401, "auth.required", "No valid Owner session.");
+    }
+    await deps.conversations.deleteAll();
+    return reply.code(204).send();
+  });
+
   // getAssistantConversation: one day's messages in order. Never deletes (ADR-043/C-002).
   app.get<{ Params: { date: string } }>("/assistant/conversations/:date", async (request, reply) => {
     if (!(await requireOwner(deps, request))) {

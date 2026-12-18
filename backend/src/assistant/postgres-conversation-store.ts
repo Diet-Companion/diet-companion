@@ -30,6 +30,22 @@ export class PostgresConversationStore implements ConversationStore {
     return found.rows;
   }
 
+  /** One transaction: the undo rows of every stored reply, then every conversation (its messages cascade). */
+  async deleteAll(): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("DELETE FROM assistant_undo WHERE reply_id IN (SELECT id FROM messages)");
+      await client.query("DELETE FROM conversations");
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   reserveIds(): { owner: string; reply: string } {
     return { owner: this.newId(), reply: this.newId() };
   }
