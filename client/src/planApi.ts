@@ -28,6 +28,8 @@ export interface PlanEntry {
   suggested?: boolean;
   /** The Owner changed the amount of a suggested entry. Parsed as false when the server sends nothing. */
   edited?: boolean;
+  /** True only when the server sent by_assistant true: the assistant saved the entry (REQ-028/AC-016). Absent otherwise. */
+  byAssistant?: boolean;
 }
 
 /** Whole-number totals of one meal, as the server sends them (ADR-021). Never computed in the client. */
@@ -204,6 +206,7 @@ export function parseEntry(raw: unknown): PlanEntry | null {
     pieces: amountOf(raw.pieces),
     suggested: raw.suggested === true,
     edited: raw.edited === true,
+    ...(raw.by_assistant === true ? { byAssistant: true } : {}),
   };
 }
 

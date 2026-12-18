@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
 import type { BackendSpendMeter } from "../spend/meter.js";
 import { nextMonth } from "../spend/month.js";
+import type { PlanningNotesStore } from "../planning-notes-store.js";
 import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
 import type { DayResult } from "../totals.js";
@@ -30,6 +31,8 @@ export interface AssistantRouteDeps extends PlanRouteDeps {
   lookupProvider?: ProductLookupProvider;
   /** The message transaction seam across the plan and product stores (ADR-046/C-015). */
   messages: MessageStore;
+  /** The planning notes seam (REQ-023, REQ-028/AC-015): plan_options hands the notes to the model. Absent: none are sent. */
+  notes?: PlanningNotesStore;
 }
 
 const FAILURE_TEXT: Record<FailureReason, string> = {
@@ -291,7 +294,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
           after: deps.after,
           maxToolCalls: deps.maxToolCalls,
           runId,
-          runTool: (name, input) => runTool({ deps, tx, lookup: deps.lookupProvider, runId, dinner }, name, input),
+          runTool: (name, input) => runTool({ deps, tx, lookup: deps.lookupProvider, runId, dinner, notes: deps.notes }, name, input),
         },
         history,
         text,
@@ -340,7 +343,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const screenRef = pointsToLog
       ? `log:${loggedDay}`
       : planned || undonePlan || planRefusedClosed
-        ? `plan:${undone?.day ?? today}`
+        ? `plan:${undone?.day ?? tx.planDay ?? today}`
         : null;
     const lead = undone ? await undoLines(deps, undone) : [];
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
@@ -348,7 +351,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     let plannedTotals: DayResult | null = null;
     if (planned) {
       try {
-        const block = await plannedBlock(deps, today, tx.plannedIds);
+        const block = await plannedBlock(deps, tx.planDay ?? today, tx.plannedIds);
         lead.push(block.text);
         plannedTotals = block.result;
       } catch {

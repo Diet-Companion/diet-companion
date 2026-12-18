@@ -53,7 +53,13 @@ function CloseReminder(props: { dates: string[] | undefined }) {
   );
 }
 
-type RowProps = { date: string; entry: PlanEntry; edit: string | undefined } & Pick<
+/** The same marker the log screen shows on an entry the assistant saved (REQ-028/AC-016). */
+function AssistantMark(props: { entry: PlanEntry }) {
+  if (props.entry.byAssistant !== true) return null;
+  return <small data-testid={`plan-assistant-mark-${props.entry.id}`}>added by assistant</small>;
+}
+
+type RowProps ={ date: string; entry: PlanEntry; edit: string | undefined } & Pick<
   PlanViewProps,
   "busy" | "onEdit" | "onChange" | "onRemove"
 >;
@@ -67,6 +73,7 @@ function EntryRow(props: RowProps) {
     return (
       <li data-testid={`plan-entry-row-${entry.id}`} data-kind="dish" data-suggested={suggested} data-edited={edited}>
         <span>{subjectText(entry.dish)}</span>
+        <AssistantMark entry={entry} />
         <button
           type="button"
           disabled={props.busy}
@@ -81,6 +88,7 @@ function EntryRow(props: RowProps) {
   return (
     <li data-testid={`plan-entry-row-${entry.id}`} data-suggested={suggested} data-edited={edited}>
       <span>{entry.product ? subjectText(entry.product) : ""}</span>
+      <AssistantMark entry={entry} />
       <input
         type="text"
         inputMode="numeric"

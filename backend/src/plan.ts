@@ -301,7 +301,9 @@ async function buildDaySheet(deps: PlanRouteDeps, date: string, today: string) {
   for (const meal of MEALS) {
     const entries = [];
     for (const entry of day.entries.filter((e) => e.meal === meal)) {
-      entries.push(await toEntryResponse(deps, entry, day.suggested?.[entry.id]));
+      const response = await toEntryResponse(deps, entry, day.suggested?.[entry.id]);
+      // An entry the assistant saved carries by_assistant true (IF-001@2.3.0, REQ-028/AC-016); every other has no field.
+      entries.push(entry.by_assistant === true ? { ...response, by_assistant: true } : response);
     }
     meals.push({ meal, has_plan: entries.length > 0, entries, totals: parts.meals[meal] });
   }
