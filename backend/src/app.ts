@@ -249,6 +249,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     log: options.assistantLog ?? ((message) => app.log.info(message)),
     spend: options.spendMeter,
     lookupProvider: options.lookupProvider,
+    notes,
     messages:
       options.messageStore ??
       new InMemoryMessageStore(plans, baseProducts instanceof InMemoryProductStore ? baseProducts : undefined),

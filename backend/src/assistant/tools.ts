@@ -1,4 +1,5 @@
 import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
+import type { PlanningNotesStore } from "../planning-notes-store.js";
 import { DayClosedError, isMeal, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NutrientResult } from "../totals.js";
 import { MAX_PLAN_PROPOSALS, maximumsReached, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
@@ -32,6 +33,8 @@ export interface ToolContext {
   runId?: string;
   /** What this message keeps of its suggested dinners (REQ-030/AC-007). */
   dinner: DinnerState;
+  /** The planning notes seam (REQ-023): plan_options hands the notes to the model. Absent: no notes are sent. */
+  notes?: PlanningNotesStore;
 }
 
 const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
@@ -556,11 +559,11 @@ const planBlocked = (ctx: ToolContext): boolean =>
 /**
  * The refusal of a day the plan tools may not plan, or undefined for today (R-013, ADR-044/C-003, REQ-028/AC-020, AC-026,
  * AC-037). The day window is checked before the closed state: an earlier day, closed or not, and a day after tomorrow
- * answer day_not_plannable (plan.day_out_of_range) and save nothing. Tomorrow is not planned by these tools yet.
+ * answer day_not_plannable (plan.day_out_of_range) and save nothing. Today and tomorrow are planned, tomorrow whether or
+ * not today is closed (REQ-028/AC-023, AC-030).
  */
 function planDayRefusal(ctx: ToolContext, offset: number): ToolResult | undefined {
-  if (offset === 0) return undefined;
-  if (offset === 1) return refusal({ error: "tool.input_invalid" });
+  if (offset === 0 || offset === 1) return undefined;
   ctx.tx.planOutcome = "day_not_plannable";
   return refusal({ error: "plan.day_out_of_range", date: shiftDay(ctx.tx.day, offset) });
 }
@@ -613,16 +616,17 @@ async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult
   const outOfWindow = planDayRefusal(ctx, offset);
   if (outOfWindow) return outOfWindow;
   if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
-  const state = await readPlanState(ctx.deps, ctx.tx.day);
+  const day = shiftDay(ctx.tx.day, offset);
+  const state = await readPlanState(ctx.deps, day);
   if (state.closed) {
     ctx.tx.planOutcome = "day_closed";
-    return refusal({ error: "day.closed", date: ctx.tx.day });
+    return refusal({ error: "day.closed", date: day });
   }
   if (state.open.length === 0) {
     ctx.tx.planOutcome = "nothing_left_to_plan";
-    return result({ open_meals: [], note: "Every meal of today is logged or planned. Nothing is left to plan." });
+    return result({ open_meals: [], note: "Every meal of the day is logged or planned. Nothing is left to plan." });
   }
-  const reached = await maximumsReached(ctx.deps, ctx.tx.day, state);
+  const reached = await maximumsReached(ctx.deps, day, state);
   if (reached.length > 0) {
     ctx.tx.planOutcome = "no_plan_fits";
     return result({
@@ -631,7 +635,7 @@ async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult
       note: "A maximum is already reached or exceeded. Nothing can be planned.",
     });
   }
-  const nutrients = (await resultOf(ctx.deps, ctx.tx.day, state.base)).nutrients;
+  const nutrients = (await resultOf(ctx.deps, day, state.base)).nutrients;
   const left = nutrients.flatMap((n) =>
     n.minimum === null || n.maximum === null
       ? []
@@ -651,10 +655,15 @@ async function planOptions(ctx: ToolContext, input: unknown): Promise<ToolResult
     protein: product.protein,
     fat: product.fat,
     piece_weight: product.piece_weight ?? null,
+    type: product.type ?? null,
   }));
   const data = JSON.stringify(products).replaceAll("<", "&lt;");
+  // The Owner's planning notes go to the model as data, unchanged but for the escaped less-than sign (REQ-028/AC-015,
+  // ADR-044/C-006). Empty notes send none.
+  const notes = ctx.notes ? (await ctx.notes.read()).text : "";
+  const notesBlock = notes === "" ? "" : `<data kind="planning_notes">${notes.replaceAll("<", "&lt;")}</data>`;
   return {
-    content: `${JSON.stringify({ open_meals: state.open, left_today: left })}<data kind="products">${data}</data>`,
+    content: `${JSON.stringify({ open_meals: state.open, left_today: left })}<data kind="products">${data}</data>${notesBlock}`,
     isError: false,
   };
 }
@@ -676,13 +685,14 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
   if (outOfWindow) return outOfWindow;
   if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
   if (ctx.tx.planChecked >= MAX_PLAN_PROPOSALS) return refusal({ error: "plan.limit_reached" });
+  const day = shiftDay(ctx.tx.day, offset);
   let tx: PlanTx;
   try {
-    tx = (await ctx.tx.planTx()).tx;
+    tx = (await ctx.tx.planTx(day)).tx;
   } catch (error) {
     if (error instanceof DayClosedError) {
       ctx.tx.planOutcome = "day_closed";
-      return refusal({ error: "day.closed", date: ctx.tx.day });
+      return refusal({ error: "day.closed", date: day });
     }
     if (error instanceof OneDayPerMessageError) return refusal({ error: "change.one_per_message" });
     throw new SaveFailedError("a save failed");
@@ -690,10 +700,10 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
   const state = await readPlanStateIn(tx);
   if (state.open.length === 0) {
     ctx.tx.planOutcome = "nothing_left_to_plan";
-    return result({ open_meals: [], note: "Every meal of today is logged or planned. Nothing was saved." });
+    return result({ open_meals: [], note: "Every meal of the day is logged or planned. Nothing was saved." });
   }
   // R-035: a logged total at or over a maximum saves no plan entry.
-  const reached = await maximumsReached(ctx.deps, ctx.tx.day, state);
+  const reached = await maximumsReached(ctx.deps, day, state);
   if (reached.length > 0) {
     ctx.tx.planOutcome = "no_plan_fits";
     return refusal({ error: "plan.maximum_reached", nutrients: reached });
@@ -718,7 +728,7 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
     pieces: typeof entry.body.pieces === "number" ? entry.body.pieces : null,
     from_dish_id: null,
   }));
-  const nutrients = (await resultOf(ctx.deps, ctx.tx.day, [...state.base, ...proposed])).nutrients;
+  const nutrients = (await resultOf(ctx.deps, day, [...state.base, ...proposed])).nutrients;
   ctx.tx.planChecked += 1;
   const left = MAX_PLAN_PROPOSALS - ctx.tx.planChecked;
   if (!nutrients.every((n) => distanceOutside(n) === 0)) {
@@ -728,7 +738,7 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
   const saved: Array<{ index: number; saved_entry_id: string }> = [];
   try {
     for (const [index, entry] of raw.entries()) {
-      saved.push({ index, saved_entry_id: (await ctx.tx.addPlanEntry(ctx.deps, entry.body, entry.meal)).id });
+      saved.push({ index, saved_entry_id: (await ctx.tx.addPlanEntry(ctx.deps, entry.body, entry.meal, day)).id });
     }
   } catch {
     // The proposal was checked, so a failure here is a save failure and the message saves nothing.

@@ -88,6 +88,8 @@ export class MessageTransaction {
   planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | "day_not_plannable" | undefined;
   /** How many proposed plans plan_today has checked in this message. */
   planChecked = 0;
+  /** The day this message plans (today or tomorrow), once a planning call has opened it. */
+  planDay: string | undefined;
   private planOpened = false;
   private session: Promise<MessageHandle> | undefined;
   private settle: ((commit: boolean) => void) | undefined;
@@ -145,12 +147,15 @@ export class MessageTransaction {
    * day throws DayClosedError. It throws OneDayPerMessageError when the message already used its log session, so one
    * message never mixes log and plan rows. Reads through `tx.list(meal, kind)` see this transaction.
    */
-  async planTx(): Promise<{ handle: MessageHandle; tx: PlanTx }> {
+  async planTx(day: string = this.day): Promise<{ handle: MessageHandle; tx: PlanTx }> {
     if (this.entryDay !== undefined) throw new OneDayPerMessageError();
+    // One message plans one day: today or tomorrow, never both (ADR-046/C-015).
+    if (this.planDay !== undefined && this.planDay !== day) throw new OneDayPerMessageError();
+    this.planDay = day;
     this.planOpened = true;
     const handle = await this.open();
     try {
-      return { handle, tx: await handle.entries(this.day, "plan") };
+      return { handle, tx: await handle.entries(day, "plan") };
     } catch (error) {
       if (this.savedProductIds.length > 0) this.poisoned = true;
       throw error;
@@ -162,12 +167,17 @@ export class MessageTransaction {
    * transaction (ADR-034/C-016), and records its inverse, a created plan entry that undo removes (ADR-034/C-014).
    * Throws DayClosedError, OneDayPerMessageError, EntryRefused or a store error.
    */
-  async addPlanEntry(deps: PlanRouteDeps, body: Record<string, unknown>, meal: Meal): Promise<StoredEntry> {
-    const { handle, tx } = await this.planTx();
+  async addPlanEntry(
+    deps: PlanRouteDeps,
+    body: Record<string, unknown>,
+    meal: Meal,
+    day: string = this.day,
+  ): Promise<StoredEntry> {
+    const { handle, tx } = await this.planTx(day);
     const saved = await addEntryWork(deps, body, meal, tx);
     await handle.markEntry(saved.id);
     this.plannedIds.push(saved.id);
-    this.undoRecords.push({ kind: "entry_created", day: this.day, entry_id: saved.id, entry_kind: "plan" });
+    this.undoRecords.push({ kind: "entry_created", day, entry_id: saved.id, entry_kind: "plan" });
     return saved;
   }
 
