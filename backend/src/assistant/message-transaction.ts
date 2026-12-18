@@ -30,6 +30,8 @@ export interface UndoneReply {
   entryKind?: "plan";
   /** The products soft-deleted now. */
   productIds: string[];
+  /** The planned entries put back now, because the reply being undone had removed them (ADR-034/C-014). */
+  restored?: string[];
 }
 
 export type UndoAnswer =
@@ -85,6 +87,10 @@ export class MessageTransaction {
   readonly shownDays: ShownDay[] = [];
   /** The ids of the plan entries of today that this message saved (REQ-028). A message that plans logs and undoes nothing. */
   readonly plannedIds: string[] = [];
+  /** The ids of the plan entries an adjustment of this message saved (REQ-028/AC-027, AC-029). Removed entries are not listed. */
+  readonly adjustedIds: string[] = [];
+  /** Set when adjust_plan saved an adjustment: inside every range, or saved with a range missed (REQ-028/AC-029, Q-004). */
+  adjustOutcome: "adjusted" | "adjusted_out_of_range" | undefined;
   /** Why the planning tools saved nothing, when they answered one of these outcomes (REQ-028, IF-001 AssistantOutcome). */
   planOutcome: "no_plan_fits" | "nothing_left_to_plan" | "day_closed" | "day_not_plannable" | undefined;
   /** Why no plan fits, set with planOutcome no_plan_fits by the plan tools; the reply copies it (ADR-048/C-001). */
@@ -168,20 +174,36 @@ export class MessageTransaction {
   /**
    * Saves one plan entry of today through the work function of addPlanEntry, with its assistant_marks row in the same
    * transaction (ADR-034/C-016), and records its inverse, a created plan entry that undo removes (ADR-034/C-014).
-   * Throws DayClosedError, OneDayPerMessageError, EntryRefused or a store error.
+   * Throws DayClosedError, OneDayPerMessageError, EntryRefused or a store error. `into` is the list the new id goes to:
+   * the planned ids by default, the adjusted ids for an adjustment.
    */
   async addPlanEntry(
     deps: PlanRouteDeps,
     body: Record<string, unknown>,
     meal: Meal,
     day: string = this.day,
+    into: string[] = this.plannedIds,
   ): Promise<StoredEntry> {
     const { handle, tx } = await this.planTx(day);
     const saved = await addEntryWork(deps, body, meal, tx);
     await handle.markEntry(saved.id);
-    this.plannedIds.push(saved.id);
+    into.push(saved.id);
     this.undoRecords.push({ kind: "entry_created", day, entry_id: saved.id, entry_kind: "plan" });
     return saved;
+  }
+
+  /** Records the inverse of a planned entry that adjust_plan removed: an undo creates it again (ADR-034/C-014). */
+  recordRemoved(day: string, entry: StoredEntry): void {
+    if (entry.product_id === null) return;
+    this.undoRecords.push({
+      kind: "entry_removed",
+      day,
+      meal: entry.meal,
+      product_id: entry.product_id,
+      grams: entry.grams,
+      pieces: entry.pieces,
+      entry_kind: "plan",
+    });
   }
 
   /**
@@ -319,11 +341,15 @@ export class MessageTransaction {
     const records = rows.filter((row) => row.reply_id === target).map((row) => row.record);
     // One message logs to one day (ADR-046/C-015), so a reply's entry records all name the same day.
     const days = records.flatMap((record) =>
-      record.kind === "entry_created" || record.kind === "amount_changed" ? [record.day] : [],
+      record.kind === "entry_created" || record.kind === "amount_changed" || record.kind === "entry_removed"
+        ? [record.day]
+        : [],
     );
     const day = days[0];
     // A reply holds log rows or plan rows, never both: one message never mixes kinds (ADR-046/C-015).
-    const entryKind: EntryKind = records.some((record) => record.kind === "entry_created" && record.entry_kind === "plan")
+    const entryKind: EntryKind = records.some(
+      (record) => record.kind === "entry_removed" || (record.kind === "entry_created" && record.entry_kind === "plan"),
+    )
       ? "plan"
       : "log";
     const answer: UndoneReply = {
@@ -347,6 +373,16 @@ export class MessageTransaction {
         if (record.kind === "entry_created") {
           if (await tx.remove(record.entry_id)) answer.removed.push(record.entry_id);
           else answer.alreadyGone.push(record.entry_id);
+        } else if (record.kind === "entry_removed") {
+          const back = await tx.add({
+            meal: record.meal,
+            product_id: record.product_id,
+            dish_id: null,
+            grams: record.grams,
+            pieces: record.pieces,
+            from_dish_id: null,
+          });
+          (answer.restored ??= []).push(back.id);
         } else if (record.kind === "amount_changed") {
           if (await tx.setAmount(record.entry_id, { grams: record.grams, pieces: record.pieces })) {
             answer.changedId = record.entry_id;

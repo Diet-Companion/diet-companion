@@ -1,8 +1,8 @@
 import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
 import type { PlanningNotesStore } from "../planning-notes-store.js";
-import { DayClosedError, isMeal, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
+import { DayClosedError, isMeal, MEALS, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NutrientResult } from "../totals.js";
-import { MAX_PLAN_PROPOSALS, noFitReason, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
+import { MAX_PLAN_PROPOSALS, noFitReason, planState, readPlanState, readPlanStateIn, resultOf } from "./plan-day.js";
 import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRouteDeps } from "../plan.js";
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
@@ -142,7 +142,7 @@ const undoTried = (ctx: ToolContext): boolean => ctx.tx.undone !== undefined || 
  * undid a reply logs and adds nothing more, and one that logged changes or undoes nothing.
  */
 const changeDone = (ctx: ToolContext): boolean =>
-  ctx.tx.changedId !== undefined || ctx.tx.changeAmbiguous || undoTried(ctx) || ctx.tx.plannedIds.length > 0;
+  ctx.tx.changedId !== undefined || ctx.tx.changeAmbiguous || undoTried(ctx) || ctx.tx.plannedIds.length > 0 || ctx.tx.adjustOutcome !== undefined;
 
 /** find_products (read only): the names go to the model inside a delimited data block (ADR-044/C-006). */
 async function findProducts(ctx: ToolContext, input: unknown): Promise<ToolResult> {
@@ -757,6 +757,155 @@ async function planToday(ctx: ToolContext, input: unknown): Promise<ToolResult> 
   return result({ planned: saved, nutrients: nutrientAnswer(nutrients) });
 }
 
+const ADJUST_KEYS: readonly string[] = ["remove", "add", "check_only", "day_offset"];
+const REMOVE_KEYS: readonly string[] = ["product_name", "meal"];
+
+interface AdjustInput {
+  offset: number;
+  remove: Array<{ name: string; meal: Meal | undefined }>;
+  add: Array<{ meal: Meal; body: Record<string, unknown> }>;
+  checkOnly: boolean;
+}
+
+/** The input of adjust_plan when it fits the tool's schema, else undefined. At least one removal or one addition. */
+function readAdjust(input: unknown): AdjustInput | undefined {
+  if (!isRecord(input) || Object.keys(input).some((key) => !ADJUST_KEYS.includes(key))) return undefined;
+  const offset = readOffset(input);
+  if (offset === undefined) return undefined;
+  if (input.check_only !== undefined && typeof input.check_only !== "boolean") return undefined;
+  const remove: AdjustInput["remove"] = [];
+  if (input.remove !== undefined) {
+    if (!Array.isArray(input.remove)) return undefined;
+    for (const item of input.remove as unknown[]) {
+      if (!isRecord(item) || Object.keys(item).some((key) => !REMOVE_KEYS.includes(key))) return undefined;
+      const name = typeof item.product_name === "string" ? item.product_name.trim() : "";
+      if (name === "") return undefined;
+      const meal: unknown = item.meal;
+      if (meal !== undefined && !isMeal(meal)) return undefined;
+      remove.push({ name, meal });
+    }
+  }
+  const add: AdjustInput["add"] = [];
+  if (input.add !== undefined) {
+    if (!Array.isArray(input.add)) return undefined;
+    for (const item of input.add as unknown[]) {
+      if (!isRecord(item) || Object.keys(item).some((key) => !ENTRY_KEYS.includes(key))) return undefined;
+      const meal: unknown = item.meal;
+      if (!isMeal(meal) || typeof item.product_id !== "string") return undefined;
+      if (item.grams !== undefined && typeof item.grams !== "number") return undefined;
+      if (item.pieces !== undefined && typeof item.pieces !== "number") return undefined;
+      add.push({ meal, body: item });
+    }
+  }
+  if (remove.length === 0 && add.length === 0) return undefined;
+  return { offset, remove, add, checkOnly: input.check_only === true };
+}
+
+/**
+ * adjust_plan (REQ-028/AC-027, AC-029): takes planned entries out and puts planned entries in, for today or tomorrow. The
+ * day window is checked before the closed state (ADR-044/C-003). Every removal must match exactly one planned entry, and
+ * every addition is checked as plan_today checks it, before anything is written, so a refused call changes nothing. The
+ * result is valued through the one totals function (ADR-044/C-002, R-012). Unlike plan_today, an adjustment that leaves a
+ * range is still saved (Q-004); the answer says which nutrient is out and by how much. check_only values it and saves
+ * nothing. Logged entries are never touched, and the planned entries of a meal with logged entries are not counted
+ * (planState), so no addition goes there.
+ */
+async function adjustPlan(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const given = readAdjust(input);
+  if (!given) return refusal({ error: "tool.input_invalid" });
+  const outOfWindow = planDayRefusal(ctx, given.offset);
+  if (outOfWindow) return outOfWindow;
+  if (planBlocked(ctx)) return refusal({ error: "change.one_per_message" });
+  if (ctx.tx.planChecked >= MAX_PLAN_PROPOSALS) return refusal({ error: "plan.limit_reached" });
+  const day = shiftDay(ctx.tx.day, given.offset);
+  let tx: PlanTx;
+  try {
+    tx = (await ctx.tx.planTx(day)).tx;
+  } catch (error) {
+    if (error instanceof DayClosedError) {
+      ctx.tx.planOutcome = "day_closed";
+      return refusal({ error: "day.closed", date: day });
+    }
+    if (error instanceof OneDayPerMessageError) return refusal({ error: "change.one_per_message" });
+    throw new SaveFailedError("a save failed");
+  }
+  const logged: StoredEntry[] = [];
+  const planned: StoredEntry[] = [];
+  for (const meal of MEALS) {
+    logged.push(...(await tx.list(meal, "log")));
+    planned.push(...(await tx.list(meal, "plan")));
+  }
+
+  // Each removal names exactly one planned entry; the entries are found by product name, ignoring letter case.
+  const removeIds: string[] = [];
+  for (const wanted of given.remove) {
+    const needle = wanted.name.toLowerCase();
+    const matches: Array<{ entry: StoredEntry; name: string }> = [];
+    for (const entry of planned) {
+      if (entry.product_id === null || removeIds.includes(entry.id)) continue;
+      if (wanted.meal !== undefined && entry.meal !== wanted.meal) continue;
+      const found = await ctx.deps.products.get(entry.product_id);
+      if (found?.product.name.toLowerCase().includes(needle)) matches.push({ entry, name: found.product.name });
+    }
+    const exact = matches.filter((match) => match.name.trim().toLowerCase() === needle);
+    const chosen = exact.length > 0 ? exact : matches;
+    const only = chosen[0];
+    if (!only) return refusal({ error: "entry.no_match" });
+    if (chosen.length > 1) {
+      // A name cannot close the block: every less-than sign is escaped.
+      const shown = JSON.stringify(chosen.map((match) => ({ meal: match.entry.meal, product: match.name }))).replaceAll("<", "&lt;");
+      return { content: `${JSON.stringify({ error: "entry.ambiguous" })}<data kind="planned_entries">${shown}</data>`, isError: true };
+    }
+    removeIds.push(only.entry.id);
+  }
+
+  const loggedMeals = new Set(logged.map((entry) => entry.meal));
+  const problems: Array<{ index: number; reasons: string[] }> = [];
+  for (const [index, entry] of given.add.entries()) {
+    const reasons = await dinnerItemReasons(ctx, entry.body);
+    if (loggedMeals.has(entry.meal)) reasons.push("meal_logged");
+    if (reasons.length > 0) problems.push({ index, reasons });
+  }
+  if (problems.length > 0) return refusal({ error: "plan.invalid", results: problems });
+
+  const proposed: StoredEntry[] = given.add.map((entry, index) => ({
+    id: `proposed-${index + 1}`,
+    meal: entry.meal,
+    position: index + 1,
+    product_id: entry.body.product_id as string,
+    dish_id: null,
+    grams: typeof entry.body.grams === "number" ? entry.body.grams : null,
+    pieces: typeof entry.body.pieces === "number" ? entry.body.pieces : null,
+    from_dish_id: null,
+  }));
+  const after = planState(logged, [...planned.filter((entry) => !removeIds.includes(entry.id)), ...proposed]);
+  const nutrients = (await resultOf(ctx.deps, day, after.base)).nutrients;
+  ctx.tx.planChecked += 1;
+  const inside = nutrients.every((n) => distanceOutside(n) === 0);
+  if (given.checkOnly) {
+    return result({ saved: false, fits: inside, nutrients: nutrientAnswer(nutrients), proposals_left: MAX_PLAN_PROPOSALS - ctx.tx.planChecked });
+  }
+
+  const saved: Array<{ index: number; saved_entry_id: string }> = [];
+  try {
+    for (const id of removeIds) {
+      const entry = planned.find((item) => item.id === id);
+      if (entry && (await tx.remove(id))) ctx.tx.recordRemoved(day, entry);
+    }
+    for (const [index, entry] of given.add.entries()) {
+      saved.push({ index, saved_entry_id: (await ctx.tx.addPlanEntry(ctx.deps, entry.body, entry.meal, day, ctx.tx.adjustedIds)).id });
+    }
+  } catch {
+    // The call was checked, so a failure here is a save failure and the message saves nothing.
+    throw new SaveFailedError("a save failed");
+  }
+  const outcome = inside ? "adjusted" : "adjusted_out_of_range";
+  ctx.tx.adjustOutcome = outcome;
+  ctx.tx.planOutcome = undefined;
+  ctx.tx.planReason = undefined;
+  return result({ outcome, removed: removeIds.length, saved, nutrients: nutrientAnswer(nutrients) });
+}
+
 /** Runs one tool by its fixed name. An unknown name or an input that does not fit the schema is an error result. */
 export async function runTool(ctx: ToolContext, name: unknown, input: unknown): Promise<ToolResult> {
   if (name === "find_products") return findProducts(ctx, input);
@@ -770,6 +919,7 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "suggest_dinner") return suggestDinner(ctx, input);
   if (name === "plan_options") return planOptions(ctx, input);
   if (name === "plan_today") return planToday(ctx, input);
+  if (name === "adjust_plan") return adjustPlan(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
   return refusal({ error: "tool.unknown" });
 }
