@@ -107,4 +107,26 @@ describe("PostgresConversationStore", () => {
     const left = await pool.query<{ n: string }>("SELECT count(*) AS n FROM messages WHERE content IN ('gone', 'soon')");
     expect(left.rows[0]?.n).toBe("0");
   });
+
+  // cites: REQ-033/AC-018, ADR-043/C-004
+  it("deleteAll removes every conversation, its messages and undo rows, and keeps memories", async () => {
+    const store = new PostgresConversationStore(pool, newId);
+    await pool.query("DELETE FROM conversations");
+    await pool.query("DELETE FROM memories");
+    await store.append("2026-12-08", { text: "a", at: AT, id: "del-o1" }, { text: "b", outcome: "saved", screen_ref: null, at: AT, id: "del-r1" });
+    await store.append("2026-12-10", { text: "c", at: AT, id: "del-o2" }, { text: "d", outcome: "answered", screen_ref: null, at: AT, id: "del-r2" });
+    await pool.query("INSERT INTO assistant_undo (reply_id, seq, kind, \"before\") VALUES ('del-r1', 1, 'entry', '{}'::jsonb)");
+    await pool.query("INSERT INTO assistant_undo (reply_id, seq, kind, \"before\") VALUES ('other-reply', 1, 'entry', '{}'::jsonb)");
+    await pool.query(
+      "INSERT INTO memories (id, text, origin, created_at, updated_at) VALUES ('mem-a', 'one', 'stated', now(), now()), ('mem-b', 'two', 'stated', now(), now())",
+    );
+    await store.deleteAll();
+    expect(await store.listDays()).toEqual([]);
+    expect((await pool.query<{ n: string }>("SELECT count(*) AS n FROM messages")).rows[0]?.n).toBe("0");
+    const undo = await pool.query<{ reply_id: string }>("SELECT reply_id FROM assistant_undo");
+    expect(undo.rows.map((r) => r.reply_id)).toEqual(["other-reply"]);
+    expect((await pool.query<{ n: string }>("SELECT count(*) AS n FROM memories")).rows[0]?.n).toBe("2");
+    await store.deleteAll();
+    expect(await store.listDays()).toEqual([]);
+  });
 });
