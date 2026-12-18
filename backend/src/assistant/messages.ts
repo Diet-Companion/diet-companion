@@ -6,7 +6,7 @@ import { nextMonth } from "../spend/month.js";
 import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
 import type { DayResult } from "../totals.js";
-import type { ConversationStore, StoredTurn } from "./conversation-store.js";
+import { oldestReadableDay, type ConversationStore, type StoredTurn } from "./conversation-store.js";
 import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction, type ShownDay, type UndoneReply } from "./message-transaction.js";
@@ -192,7 +192,9 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     if (!(await requireOwner(deps, request))) {
       return sendError(request, reply, 401, "auth.required", "No valid Owner session.");
     }
-    return reply.code(200).send({ items: await deps.conversations.listDays() });
+    const oldest = oldestReadableDay(todayIn(clock(), deps.timeZone));
+    const days = await deps.conversations.listDays();
+    return reply.code(200).send({ items: days.filter((item) => item.date >= oldest) });
   });
 
   // deleteAssistantHistory: every conversation, today's included. Memories, entries and products stay (ADR-043/C-004).
@@ -213,7 +215,9 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     if (!isCalendarDate(date)) {
       return sendError(request, reply, 400, "request.invalid", "The date must be a valid calendar date, YYYY-MM-DD.");
     }
-    const turns = await deps.conversations.turnsOf(date);
+    // A day past the window is refused like an unknown day, and never deleted by this read (ADR-043/C-003, REQ-033/AC-027).
+    const expired = date < oldestReadableDay(todayIn(clock(), deps.timeZone));
+    const turns = expired ? [] : await deps.conversations.turnsOf(date);
     if (turns.length === 0) {
       return sendError(request, reply, 404, "assistant.conversation_not_found", "No conversation is stored for this day.");
     }
@@ -259,6 +263,13 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
         { outcome: "limit_reached", end_date: endDate },
       );
     };
+    // Only a send deletes conversations past the window, first, in its own short transaction. A failure of the purge
+    // never fails the message and is logged as an outcome code only (ADR-043/C-003, REQ-033/AC-028).
+    try {
+      await deps.conversations.deleteBefore(oldestReadableDay(today));
+    } catch {
+      logOutcome("history_purge_failed");
+    }
     const earlier = await deps.conversations.turnsOf(today);
     const history = earlier.map((turn) => ({ role: turn.role === "owner" ? "user" : "assistant", content: turn.text }));
     const tx = new MessageTransaction(deps.messages, today, receivedAt);
