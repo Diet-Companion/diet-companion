@@ -1,9 +1,18 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { EntryKind, PlanTx } from "../plan-store.js";
 import type { PostgresPlanStore } from "../postgres-plan-store.js";
 import { removePlanEntriesOfProduct } from "../postgres-shopping-plan-store.js";
 import type { PostgresProductStore } from "../postgres-store.js";
-import type { MessageHandle, MessageStore, UndoRecord } from "./message-store.js";
+import type { MessageHandle, MessageStore, StoredMemory, UndoRecord } from "./message-store.js";
+
+/** Every memory, oldest first, on a pool or on the client of an open transaction. */
+async function readMemories(db: pg.Pool | pg.PoolClient): Promise<StoredMemory[]> {
+  const found = await db.query<{ id: string; text: string; origin: "stated" | "noticed"; created_at: Date }>(
+    "SELECT id, text, origin, created_at FROM memories ORDER BY created_at, id",
+  );
+  return found.rows;
+}
 
 interface UndoRowRecord {
   reply_id: string;
@@ -24,7 +33,12 @@ export class PostgresMessageStore implements MessageStore {
     private readonly pool: pg.Pool,
     private readonly plans: PostgresPlanStore,
     private readonly products: PostgresProductStore,
+    private readonly newId: () => string = randomUUID,
   ) {}
+
+  listMemories(): Promise<StoredMemory[]> {
+    return readMemories(this.pool);
+  }
 
   async run<T>(day: string, at: Date, work: (handle: MessageHandle) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
@@ -81,6 +95,21 @@ export class PostgresMessageStore implements MessageStore {
           if (changed.rowCount !== 1) return false;
           await removePlanEntriesOfProduct(client, id);
           return true;
+        },
+        saveMemory: async (text, savedAt) => {
+          const id = this.newId();
+          await client.query(
+            `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id)
+             VALUES ($1::text, $2::text, 'stated', $3::timestamptz, $3::timestamptz, NULL)`,
+            [id, text, savedAt],
+          );
+          return { id, text, origin: "stated", created_at: savedAt };
+        },
+        // On this client, so a memory saved earlier in the same transaction is seen.
+        listMemories: () => readMemories(client),
+        deleteMemory: async (id) => {
+          const gone = await client.query("DELETE FROM memories WHERE id = $1::text", [id]);
+          return gone.rowCount === 1;
         },
       };
       const result = await work(handle);

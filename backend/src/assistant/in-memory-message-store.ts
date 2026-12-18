@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { EntryKind, PlanStore, PlanTx } from "../plan-store.js";
 import type { InMemoryProductStore } from "../products.js";
-import type { MessageHandle, MessageStore, UndoRow } from "./message-store.js";
+import type { MessageHandle, MessageStore, StoredMemory, UndoRow } from "./message-store.js";
 
 class RolledBack extends Error {}
 
@@ -34,10 +35,25 @@ export class InMemoryMessageStore implements MessageStore {
   /** The end of the undo lock queue: a run that reads undo rows waits for the run that read them before it. */
   private undoTail: Promise<void> = Promise.resolve();
 
+  /** The memories. Replaced, never edited in place. */
+  private memories: readonly StoredMemory[] = [];
+
   constructor(
     private readonly plans: PlanStore,
     private readonly products?: InMemoryProductStore,
+    private readonly newId: () => string = randomUUID,
   ) {}
+
+  async listMemories(): Promise<StoredMemory[]> {
+    return [...this.memories];
+  }
+
+  /** Puts a memory in the store as an earlier conversation would have left it. For tests and seeding only. */
+  seedMemory(text: string, at: Date, origin: StoredMemory["origin"] = "stated"): StoredMemory {
+    const memory: StoredMemory = { id: this.newId(), text, origin, created_at: at };
+    this.memories = [...this.memories, memory];
+    return memory;
+  }
 
   /** The stored assistant_undo rows, for tests. */
   storedUndoRows(): readonly UndoRow[] {
@@ -111,6 +127,24 @@ export class InMemoryMessageStore implements MessageStore {
         await store.softDelete(id, at);
         undo.push(async () => {
           await store.restore(id).catch(() => undefined);
+        });
+        return true;
+      },
+      saveMemory: async (text, savedAt) => {
+        const memory: StoredMemory = { id: this.newId(), text, origin: "stated", created_at: savedAt };
+        this.memories = [...this.memories, memory];
+        undo.push(() => {
+          this.memories = this.memories.filter((item) => item !== memory);
+        });
+        return memory;
+      },
+      listMemories: async () => [...this.memories],
+      deleteMemory: async (id) => {
+        const found = this.memories.find((item) => item.id === id);
+        if (!found) return false;
+        this.memories = this.memories.filter((item) => item !== found);
+        undo.push(() => {
+          this.memories = [...this.memories, found];
         });
         return true;
       },

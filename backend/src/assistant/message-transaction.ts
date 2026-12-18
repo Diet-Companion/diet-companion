@@ -1,7 +1,7 @@
 import { addEntryWork, changeEntryWork, dishPickWork, type PlanRouteDeps } from "../plan.js";
 import { DayClosedError, sortEntries, type EntryKind, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NewProduct, Product } from "../products.js";
-import type { MessageHandle, MessageStore, UndoRecord } from "./message-store.js";
+import type { MessageHandle, MessageStore, StoredMemory, UndoRecord } from "./message-store.js";
 import type { NoFitReason } from "./plan-day.js";
 
 class RolledBack extends Error {}
@@ -32,6 +32,8 @@ export interface UndoneReply {
   productIds: string[];
   /** The planned entries put back now, because the reply being undone had removed them (ADR-034/C-014). */
   restored?: string[];
+  /** The memories deleted now, because the reply being undone had saved them (ADR-036/C-003). */
+  memoryIds?: string[];
 }
 
 export type UndoAnswer =
@@ -57,6 +59,8 @@ export class MessageTransaction {
   readonly savedIds: string[] = [];
   /** The ids of the products saved so far by this message. */
   readonly savedProductIds: string[] = [];
+  /** The memories this message saved, in order (REQ-032/AC-001). The reply's 'Remembered:' lines and saved_memory_ids come from them. */
+  readonly savedMemories: StoredMemory[] = [];
   /** Plain lines the server adds to the reply, such as a closed day (REQ-026/AC-012, AC-013, AC-015). */
   readonly notices: string[] = [];
   /** The inverse of every write of this message, in order; flushUndo stores them with the reply's id (ADR-034/C-014). */
@@ -290,6 +294,27 @@ export class MessageTransaction {
     return saved;
   }
 
+  /**
+   * Saves a stated memory in the message's transaction and records its inverse, a created memory that an undo deletes
+   * (ADR-036/C-003). It touches no entry, so a closed day never stops it.
+   */
+  async saveMemory(text: string): Promise<StoredMemory> {
+    const handle = await this.open();
+    const saved = await handle.saveMemory(text, this.at);
+    this.savedMemories.push(saved);
+    this.undoRecords.push({ kind: "memory_created", memory_id: saved.id });
+    return saved;
+  }
+
+  /**
+   * Every memory as this message sees it: through the open transaction when the message already wrote, so a memory it
+   * just saved counts, else as committed. It opens no transaction, so a message that only reads writes nothing.
+   */
+  async listMemories(): Promise<StoredMemory[]> {
+    if (this.session !== undefined) return (await this.open()).listMemories();
+    return this.store.listMemories();
+  }
+
   /** Saves one product with its shop_order and assistant_marks rows. Throws DuplicateProductError or a store error. */
   async addProduct(product: NewProduct): Promise<Product> {
     const handle = await this.open();
@@ -395,6 +420,9 @@ export class MessageTransaction {
     for (const record of records) {
       if (record.kind === "product_created" && (await handle.softDeleteProduct(record.product_id, this.at))) {
         answer.productIds.push(record.product_id);
+      }
+      if (record.kind === "memory_created" && (await handle.deleteMemory(record.memory_id))) {
+        (answer.memoryIds ??= []).push(record.memory_id);
       }
     }
     this.undoRecords.push({ kind: "undid", reply_id: target });

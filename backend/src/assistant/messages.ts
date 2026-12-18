@@ -101,6 +101,8 @@ async function undoLines(deps: PlanRouteDeps, undone: UndoneReply): Promise<stri
   if (restored > 0) {
     lines.push(`${restored} planned ${restored === 1 ? "entry was" : "entries were"} put back, as the last reply had removed ${restored === 1 ? "it" : "them"}.`);
   }
+  const memories = undone.memoryIds?.length ?? 0;
+  if (memories > 0) lines.push(`Undid the last reply: ${memories} ${memories === 1 ? "memory" : "memories"} removed.`);
   const names: string[] = [];
   for (const id of undone.productIds) {
     try {
@@ -354,6 +356,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
         ? `plan:${undone?.day ?? tx.planDay ?? today}`
         : null;
     const lead = undone ? await undoLines(deps, undone) : [];
+    // The server's line for each memory this message saved, from the stored text and never the model's words (REQ-032/AC-001).
+    for (const memory of tx.savedMemories) lead.push(`Remembered: ${memory.text}`);
+    // memory_outcome and the memory ids come from the tools' results (ADR-050/C-004).
+    const savedMemoryIds = tx.savedMemories.map((memory) => memory.id);
+    const memoryOutcome = savedMemoryIds.length > 0 ? "stated_saved" : null;
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
     let plannedTotals: DayResult | null = null;
@@ -431,6 +438,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       reason: noFit?.reason ?? null,
       reason_nutrient: noFit?.nutrient ?? null,
       suggestion: noFit?.suggestion ?? null,
+      // IF-001@2.6.0 (ADR-050/C-003): what the reply did about memories, beside the entry outcome.
+      memory_outcome: memoryOutcome,
+      saved_memory_ids: savedMemoryIds,
+      removed_memory_ids: undone?.memoryIds ?? [],
+      asked_memory_ids: [],
     });
   });
 }
