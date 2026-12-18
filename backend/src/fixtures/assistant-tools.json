@@ -70,6 +70,11 @@
     "input_schema": { "type": "object", "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 500 } }, "required": ["text"], "additionalProperties": false }
   },
   {
+    "name": "save_noticed_memory",
+    "description": "Keep a pattern from a noticed_candidates data block as a memory, by its candidate_id. Only the ids in the block of the Owner's current message are accepted, and the app saves its own text of the pattern. It saves at once, with no confirmation, and the app adds the line Noticed: and the pattern to your answer. An error comes back with its code: tool.input_invalid, memory.candidate_unknown (not offered with this message), memory.already_saved or memory.conflict_pending.",
+    "input_schema": { "type": "object", "properties": { "candidate_id": { "type": "string", "minLength": 1 } }, "required": ["candidate_id"], "additionalProperties": false }
+  },
+  {
     "name": "list_memories",
     "description": "Read the memories the app keeps, each with its id and text, as a data block. Reads only. Use it to find the ids of the memories that a new fact contradicts.",
     "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }

@@ -13,6 +13,7 @@ import type { MessageStore } from "./message-store.js";
 import { MessageTransaction, type ShownDay, type UndoneReply } from "./message-transaction.js";
 import { newDinnerState, type DinnerItem } from "./dinner.js";
 import { dayTotals, dinnerBlock, plannedBlock, savedEntriesBlock, showDayBlock } from "./reply-block.js";
+import { candidatesBlock, noticedCandidates, type NoticedCandidate } from "./noticed.js";
 import { runTool } from "./tools.js";
 
 /** Dependencies of the assistant operations (CMP-002, IF-001@2.3.0). */
@@ -289,6 +290,16 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     tx.undoReplyIds = earlier.filter((turn) => turn.role === "assistant").map((turn) => turn.id);
     // The dinner suggestions this message checked; nothing of them is stored (REQ-030/AC-007).
     const dinner = newDinnerState();
+    // The patterns seen on at least 3 separate days, counted by the server and offered to the model as data with the
+    // Owner's message (ADR-036/C-004). A failed scan offers none; the stored message text stays the Owner's own.
+    let noticed: NoticedCandidate[] = [];
+    try {
+      noticed = await noticedCandidates(deps.plans, await deps.messages.listMemories(), today);
+    } catch {
+      noticed = [];
+    }
+    const offered = candidatesBlock(noticed);
+    const modelText = offered === "" ? text : `${text}\n\n${offered}`;
     let result: LoopResult;
     let warnMonth: string | undefined;
     // The ids of the Owner message and the reply, reserved only when this message wrote something (ADR-034/C-014).
@@ -301,10 +312,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
           after: deps.after,
           maxToolCalls: deps.maxToolCalls,
           runId,
-          runTool: (name, input) => runTool({ deps, tx, lookup: deps.lookupProvider, runId, dinner, notes: deps.notes }, name, input),
+          runTool: (name, input) =>
+            runTool({ deps, tx, lookup: deps.lookupProvider, runId, dinner, notes: deps.notes, noticed }, name, input),
         },
         history,
-        text,
+        modelText,
         receivedAt,
       );
       // The warning check is read-only and runs before the commit; the month is marked after it (ADR-035/C-024).
@@ -357,7 +369,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
         : null;
     const lead = undone ? await undoLines(deps, undone) : [];
     // The server's line for each memory this message saved, from the stored text and never the model's words (REQ-032/AC-001).
-    for (const memory of tx.savedMemories) lead.push(`Remembered: ${memory.text}`);
+    // A pattern the server counted says 'Noticed:' instead (REQ-032/AC-003).
+    for (const memory of tx.savedMemories) lead.push(`${memory.origin === "noticed" ? "Noticed" : "Remembered"}: ${memory.text}`);
     // memory_outcome and the memory ids come from the tools' results (ADR-050/C-004).
     // A replace says which memory it replaced, from the stored texts (REQ-032/AC-006).
     for (const { saved, old } of tx.replacedMemories) lead.push(`Replaced the memory "${old.text}" with "${saved.text}".`);
@@ -369,9 +382,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
         ? "asked_memory_conflict"
         : tx.replacedMemories.length > 0
           ? "replaced"
-          : tx.savedMemories.length > 0
+          : tx.savedMemories.some((memory) => memory.origin === "stated")
             ? "stated_saved"
-            : null;
+            : tx.savedMemories.length > 0
+              ? "noticed_saved"
+              : null;
     // A plan's lines and totals are worked out from the stored entries after the commit (REQ-028/AC-022). A failure to
     // read them leaves the block out and the model's words alone.
     let plannedTotals: DayResult | null = null;

@@ -32,6 +32,7 @@ export const ASSISTANT_INSTRUCTION = [
   "To adjust the plan of today or tomorrow, for example swap the tuna for eggs or add 20 g olive oil to dinner, find the products with find_products and call adjust_plan with the same day_offset as in plan_options (none for today): remove lists the planned entries to take out, each the product's name as the Owner said it and, when it is planned in several meals, its meal, and add lists the entries to put in, each a meal, a product id and an amount in whole grams or whole pieces. When the Owner names no amount for a swap, choose one that keeps every total inside its range, checking it first with check_only, which saves nothing. It saves at once, also when a total ends outside its range, so do not ask for confirmation. It adjusts once per message, only a day that can be planned, and never changes what is logged. If it reports entry.no_match, entry.ambiguous, plan.day_out_of_range, day.closed or plan.invalid, nothing was changed: say so briefly. The app adds the saved entries and the totals, with each nutrient outside its range and by how much, to your answer, so repeat none.",
   "To keep a lasting fact the Owner states about themselves, such as a limit or a routine, call save_memory with the fact as one short sentence: it saves at once, so do not ask for confirmation, and the app adds the line Remembered: and the fact to your answer, so do not repeat it. Never save a one-off meal or what was eaten as a memory: log it instead. The memories the Owner stated earlier come in a data block of the plan_options result: keep to them, as to the planning notes, when you plan.",
   "When a lasting fact the Owner states may contradict a memory, call list_memories and compare. If it does, do not save it: call ask_conflict with the ids of the memories it contradicts and ask the Owner in your answer which to keep, the old memory or the new fact. Nothing is saved or changed until the Owner answers, and save_memory and replace_memory are refused in that message. When the Owner answers keep the new one, call replace_memory with the new fact as one short sentence and the id of the old memory: it saves the new memory and deletes the old one together, and the app says which memory was replaced, so do not repeat it. If the Owner keeps the old one, save nothing.",
+  "When the Owner's message comes with a data block of noticed_candidates, they are patterns of the journal that the app counted on at least 3 separate days: you may keep one with save_noticed_memory and its candidate_id, never any other pattern and never one you worked out yourself. It saves at once, so do not ask for confirmation, and the app adds the line Noticed: and the pattern to your answer, so do not repeat it.",
   "Do not work out nutrition totals; the app shows them.",
   "Answer briefly in plain words.",
 ].join(" ");
@@ -259,6 +260,17 @@ export const ASSISTANT_TOOLS: readonly object[] = [
       type: "object",
       properties: { text: { type: "string", minLength: 1, maxLength: MAX_MEMORY_TEXT } },
       required: ["text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "save_noticed_memory",
+    description:
+      "Keep a pattern from a noticed_candidates data block as a memory, by its candidate_id. Only the ids in the block of the Owner's current message are accepted, and the app saves its own text of the pattern. It saves at once, with no confirmation, and the app adds the line Noticed: and the pattern to your answer. An error comes back with its code: tool.input_invalid, memory.candidate_unknown (not offered with this message), memory.already_saved or memory.conflict_pending.",
+    input_schema: {
+      type: "object",
+      properties: { candidate_id: { type: "string", minLength: 1 } },
+      required: ["candidate_id"],
       additionalProperties: false,
     },
   },
