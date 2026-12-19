@@ -30,6 +30,7 @@ async function setup(script: readonly FakeConverseTurn[]) {
   let k = 0;
   const products = new InMemoryProductStore(() => "p-1");
   const plans = new InMemoryPlanStore(() => "e-1");
+  const fake = createFakeConversation(script);
   const messages = new InMemoryMessageStore(plans, products, () => `k-${++k}`);
   messages.seedMemory(BRUNCH, EARLIER);
   const app = buildApp({
@@ -42,12 +43,12 @@ async function setup(script: readonly FakeConverseTurn[]) {
     isOwner: () => true,
     clock: () => NOON,
     timeZone: ZONE,
-    conversationProvider: createFakeConversation(script),
+    conversationProvider: fake,
     conversationStore: new InMemoryConversationStore(() => `m-${++m}`),
     assistantLog: () => undefined,
   });
   await app.ready();
-  return { app, messages };
+  return { app, messages, fake };
 }
 
 type Ctx = Awaited<ReturnType<typeof setup>>;
@@ -140,6 +141,12 @@ describe("forget that after a reply that saved one memory", () => {
     ]);
     const first = await send(c, "I eat tuna at most twice a week, no, three times");
     expect(first.saved_memory_ids).toEqual(["k-2"]);
+    const messagesSent = c.fake.calls[1]!.request.messages as Array<{ content: unknown }>;
+    const results = messagesSent[messagesSent.length - 1]!.content as Array<{ content: string; is_error?: boolean }>;
+    expect(results[0]!.is_error).toBeFalsy();
+    expect(results[1]).toMatchObject({ is_error: true });
+    expect(results[1]!.content).toContain("change.one_per_message");
+    expect(await texts(c)).toEqual([BRUNCH, TUNA]);
     const res = await send(c, "forget that");
     expect(res.removed_memory_ids).toEqual(["k-2"]);
     expect(await texts(c)).toEqual([BRUNCH]);
