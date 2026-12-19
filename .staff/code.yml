@@ -15,6 +15,9 @@ areas:
       - client/src/**/*.test.tsx
       - backend/src/**/*.test.ts
       - label-reader/src/**/*.test.ts
+    # S-DEV-014: a change that adds or changes SQL must add or change one of these (decision of 2026-12-19).
+    database_tests:
+      - backend/src/**/*.int.test.ts
     generated:
       - package-lock.json
       - client/src/generated/**
@@ -48,6 +51,7 @@ areas:
         permission_deny: ['\breply\.code\(\s*40[13]\s*\)']
         lint_suppression: ['eslint-disable', '@ts-ignore', '@ts-expect-error', '@ts-nocheck']
         testability: ['data-testid=', '\brunId\b']
+        database_code: ['\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b']   # SQL in a source line (S-DEV-014)
     test_list:
       - stack: typescript
         command: npx vitest list --json
