@@ -46,8 +46,10 @@ ADRs leave open. Where they differ, the accepted ADRs under `architecture/system
 
 - **What they test:** code that depends on PostgreSQL itself: a store's queries, and what one request sees inside its
   open transaction. The in-memory stores can't show either.
-- **When to write one:** for a new or changed PostgreSQL store, and when a change reads data that the same request or
-  message may have just written. Then cover the write followed by the read, and the same with the write refused.
+- **When to write one:** for any change that adds or changes SQL, with a test that runs that SQL. CI runs only the
+  database tests that exist, so SQL with no test never runs on PostgreSQL before it ships. When a change reads data
+  that the same request or message may have just written, also cover the write followed by the read, and the same with
+  the write refused.
 - **Setup:** next to the code, like unit tests. Each file creates a schema of its own in `DATABASE_URL`, runs the
   migrations in it and drops it at the end. To test a whole request, pass the PostgreSQL stores to `buildApp()`.
   `backend/src/assistant/suggest-dinner.int.test.ts` is an example.
