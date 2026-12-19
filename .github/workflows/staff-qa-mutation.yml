@@ -33,7 +33,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: adc8b312e2585d1e4941048a98f2f6b57ad2572b
+  STAFF_SHA: c367118d786f408b5ac1bbd623d10e167cb02999
   STAFF_REPO: Diet-Companion/staff
   MARKER: "<!-- staff-qa-mutation-report:v1 -->"
   CHECK: staff/mutation-gate

@@ -20,7 +20,7 @@ permissions: {}
 
 env:
   # Pinned staff commit (S-GEN-016).
-  STAFF_SHA: 2cbaec91d3927ae4c435eea026b18daf188629c6
+  STAFF_SHA: c367118d786f408b5ac1bbd623d10e167cb02999
   STAFF_REPO: Diet-Companion/staff
   STATUS_CONTEXT: staff/citation-scan
   MARKER: "<!-- staff-citation-scan:v1 -->"
