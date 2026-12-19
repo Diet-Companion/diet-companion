@@ -66,12 +66,12 @@
   },
   {
     "name": "save_memory",
-    "description": "Keep a lasting fact the Owner stated about themselves as a short memory, for example a limit or a routine. Give the fact as one short sentence in the text. It saves at once, with no confirmation, and the app adds the line Remembered: and the fact to your answer. Never use it for a one-off meal or for what was eaten: the log keeps that. An error comes back with its code: tool.input_invalid (a blank or too long text) or memory.limit_reached (100 memories are kept, so nothing was saved).",
+    "description": "Keep a lasting fact the Owner stated about themselves as a short memory, for example a limit or a routine. Give the fact as one short sentence in the text. It saves at once, with no confirmation, and the app adds the line Remembered: and the fact to your answer. Never use it for a one-off meal or for what was eaten: the log keeps that. An error comes back with its code: tool.input_invalid (a blank or too long text), memory.limit_reached (100 memories are kept, so nothing was saved) or change.one_per_message (this message already saved or replaced a memory, so nothing more was saved: say in your answer which fact was not saved and ask the Owner to send it in a new message).",
     "input_schema": { "type": "object", "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 500 } }, "required": ["text"], "additionalProperties": false }
   },
   {
     "name": "save_noticed_memory",
-    "description": "Keep a pattern from a noticed_candidates data block as a memory, by its candidate_id. Only the ids in the block of the Owner's current message are accepted, and the app saves its own text of the pattern. It saves at once, with no confirmation, and the app adds the line Noticed: and the pattern to your answer. An error comes back with its code: tool.input_invalid, memory.candidate_unknown (not offered with this message), memory.already_saved, memory.conflict_pending or memory.limit_reached (100 memories are kept, so nothing was saved).",
+    "description": "Keep a pattern from a noticed_candidates data block as a memory, by its candidate_id. Only the ids in the block of the Owner's current message are accepted, and the app saves its own text of the pattern. It saves at once, with no confirmation, and the app adds the line Noticed: and the pattern to your answer. An error comes back with its code: tool.input_invalid, memory.candidate_unknown (not offered with this message), memory.already_saved, memory.conflict_pending, memory.limit_reached (100 memories are kept, so nothing was saved) or change.one_per_message (this message already saved or replaced a memory, so nothing more was saved: say in your answer which fact was not saved and ask the Owner to send it in a new message).",
     "input_schema": { "type": "object", "properties": { "candidate_id": { "type": "string", "minLength": 1 } }, "required": ["candidate_id"], "additionalProperties": false }
   },
   {
@@ -91,7 +91,7 @@
   },
   {
     "name": "replace_memory",
-    "description": "After you asked which memory to keep with ask_conflict and the Owner answered keep the new one, or after you asked which memory to drop because of memory.limit_reached and the Owner named it: save the new fact as text and delete the old memory old_memory_id, together. The app adds the line that says which memory was replaced. An error comes back with its code: tool.input_invalid (a blank or too long text), memory.not_found or memory.conflict_pending (your last reply did not ask about that memory or about the limit, so nothing is saved or deleted).",
+    "description": "After you asked which memory to keep with ask_conflict and the Owner answered keep the new one, or after you asked which memory to drop because of memory.limit_reached and the Owner named it: save the new fact as text and delete the old memory old_memory_id, together. The app adds the line that says which memory was replaced. An error comes back with its code: tool.input_invalid (a blank or too long text), memory.not_found, memory.conflict_pending (your last reply did not ask about that memory or about the limit, so nothing is saved or deleted) or change.one_per_message (this message already saved or replaced a memory, so nothing was changed: say in your answer which fact was not saved and ask the Owner to send it in a new message).",
     "input_schema": { "type": "object", "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 500 }, "old_memory_id": { "type": "string" } }, "required": ["text", "old_memory_id"], "additionalProperties": false }
   },
   {
