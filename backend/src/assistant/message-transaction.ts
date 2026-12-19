@@ -80,6 +80,13 @@ export class MessageTransaction {
   readonly forgotten: StoredMemory[] = [];
   /** True once forget_memory found no memory to delete (REQ-032/AC-014). */
   nothingToForget = false;
+  /**
+   * The memories 'forget that' names because the newest reply only used them, in their current text and creation order
+   * (REQ-032/AC-019). Nothing is deleted. Empty when forget_memory did not find such a reply.
+   */
+  onlyUsed: StoredMemory[] = [];
+  /** The ids the model reported with report_used_memories, in order, each checked against the stored memories (ADR-053/C-001). */
+  private readonly reportedUsed: string[] = [];
   /** Plain lines the server adds to the reply, such as a closed day (REQ-026/AC-012, AC-013, AC-015). */
   readonly notices: string[] = [];
   /** The inverse of every write of this message, in order; flushUndo stores them with the reply's id (ADR-034/C-014). */
@@ -369,11 +376,50 @@ export class MessageTransaction {
 
   /** The undo records of the newest reply of today's conversation; [] when there is none or it was undone. */
   private async newestReplyRecords(): Promise<UndoRecord[]> {
+    return (await this.newestReply())?.records ?? [];
+  }
+
+  /** The newest reply of today's conversation and its undo records; undefined when there is none or it was undone. */
+  private async newestReply(): Promise<{ id: string; records: UndoRecord[] } | undefined> {
     const newest = this.undoReplyIds[this.undoReplyIds.length - 1];
-    if (newest === undefined) return [];
+    if (newest === undefined) return undefined;
     const { rows, undone } = await (await this.open()).readUndo([newest]);
-    if (undone.includes(newest)) return [];
-    return rows.filter((row) => row.reply_id === newest).map((row) => row.record);
+    if (undone.includes(newest)) return undefined;
+    return { id: newest, records: rows.filter((row) => row.reply_id === newest).map((row) => row.record) };
+  }
+
+  /**
+   * Records the memories this reply used, as the model reported them (ADR-053/C-001). Every id must be a memory that
+   * exists as this message sees it; with any other id nothing is recorded and the unknown ids come back. No undo record:
+   * it changes no data. A memory this same reply saves, replaces or forgets is left out when the reply is stored.
+   */
+  async reportUsedMemories(ids: readonly string[]): Promise<{ unknown: string[] }> {
+    const known = new Set((await this.listMemories()).map((memory) => memory.id));
+    const unknown = ids.filter((id) => !known.has(id));
+    if (unknown.length > 0) return { unknown };
+    for (const id of ids) {
+      if (!this.reportedUsed.includes(id)) this.reportedUsed.push(id);
+    }
+    return { unknown: [] };
+  }
+
+  /**
+   * The memories this reply used, in the order reported, without any memory the same reply saved, replaced or forgot
+   * (ADR-053/C-002). On the reply that answers 'forget that' with the used-only refusal, the memories it names.
+   */
+  get usedMemoryIds(): string[] {
+    if (this.onlyUsed.length > 0) return this.onlyUsed.map((memory) => memory.id);
+    const touched = new Set<string>([
+      ...this.savedMemories.map((memory) => memory.id),
+      ...this.replacedMemories.flatMap((item) => [item.saved.id, item.old.id]),
+      ...this.forgotten.map((memory) => memory.id),
+    ]);
+    return this.reportedUsed.filter((id) => !touched.has(id));
+  }
+
+  /** True when this message reported used memories that its reply must record (not the ones 'forget that' names). */
+  recordsUsedMemories(): boolean {
+    return this.onlyUsed.length === 0 && this.usedMemoryIds.length > 0;
   }
 
   /**
@@ -412,12 +458,22 @@ export class MessageTransaction {
    * saved none (or was undone, or its memory is already gone).
    */
   async forgetMemory(): Promise<StoredMemory | undefined> {
-    const records = await this.newestReplyRecords();
+    const newest = await this.newestReply();
+    const records = newest?.records ?? [];
     const ids = records.flatMap((record) =>
       record.kind === "memory_created" || record.kind === "memory_replaced" ? [record.memory_id] : [],
     );
     const id = ids[ids.length - 1];
-    if (id === undefined) return undefined;
+    if (id === undefined) {
+      // A newest reply that saved none and only used memories: nothing is deleted, and the memories that still exist are
+      // named in their current text (REQ-032/AC-019). A used memory deleted since is not named (operator decision, TR-5).
+      if (newest !== undefined) {
+        const reader = await this.open();
+        const used = new Set(await reader.readUsedMemories(newest.id));
+        if (used.size > 0) this.onlyUsed = (await reader.listMemories()).filter((memory) => used.has(memory.id));
+      }
+      return undefined;
+    }
     const handle = await this.open();
     const found = (await handle.listMemories()).find((memory) => memory.id === id);
     if (!found || !(await handle.deleteMemory(id))) return undefined;
@@ -463,14 +519,21 @@ export class MessageTransaction {
     return this.undoRecords.length > 0;
   }
 
+  /** True when the reply needs its id before the commit: it has undo rows or used memories to store with it. */
+  needsReplyId(): boolean {
+    return this.hasUndoRecords() || this.recordsUsedMemories();
+  }
+
   /**
    * Writes the undo rows of this message with the id of its reply, in the same transaction, before the commit
    * (ADR-034/C-013, C-014). Call it once. A message with no undo records writes nothing.
    */
   async flushUndo(replyId: string): Promise<void> {
-    if (this.undoRecords.length === 0) return;
+    const used = this.recordsUsedMemories() ? this.usedMemoryIds : [];
+    if (this.undoRecords.length === 0 && used.length === 0) return;
     const handle = await this.open();
-    await handle.writeUndo(replyId, this.undoRecords);
+    if (this.undoRecords.length > 0) await handle.writeUndo(replyId, this.undoRecords);
+    if (used.length > 0) await handle.writeUsedMemories(replyId, used);
   }
 
   /**

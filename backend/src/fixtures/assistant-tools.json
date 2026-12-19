@@ -96,7 +96,12 @@
   },
   {
     "name": "forget_memory",
-    "description": "When the Owner says forget that: delete the memory your last reply saved. It takes no input, because the app finds the memory itself and says which one it deleted, so do not repeat it. An error comes back with its code: tool.input_invalid, change.one_per_message (this message already saved, replaced or asked about a memory) or memory.nothing_to_forget (your last reply saved no memory, so nothing was deleted and the app says so).",
+    "description": "When the Owner says forget that: delete the memory your last reply saved. It takes no input, because the app finds the memory itself and says which one it deleted, so do not repeat it. An error comes back with its code: tool.input_invalid, change.one_per_message (this message already saved, replaced or asked about a memory) or memory.nothing_to_forget (your last reply saved no memory, so nothing was deleted and the app says so) or memory.only_used (your last reply only used memories, so nothing was deleted and the app names them).",
     "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
+    "name": "report_used_memories",
+    "description": "Report which memories shaped your reply, by their ids from list_memories, so the app can name them when the Owner later says forget that. Call it once, only with memories that really shaped the reply. It changes no data and the app adds no line to your answer. A memory your own reply saves, replaces or forgets is never recorded as used. An error comes back with its code: tool.input_invalid, memory.not_found (an unknown id, so nothing was recorded) or change.one_per_message (the message already answered forget that).",
+    "input_schema": { "type": "object", "properties": { "memory_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } }, "required": ["memory_ids"], "additionalProperties": false }
   }
 ]

@@ -99,6 +99,21 @@ export class PostgresMessageStore implements MessageStore {
             undone: named.rows.map((row) => row.id),
           };
         },
+        writeUsedMemories: async (replyId, memoryIds) => {
+          for (const memoryId of memoryIds) {
+            await client.query(
+              "INSERT INTO assistant_reply_used_memories (reply_id, memory_id) VALUES ($1::text, $2::text) ON CONFLICT DO NOTHING",
+              [replyId, memoryId],
+            );
+          }
+        },
+        readUsedMemories: async (replyId) => {
+          const found = await client.query<{ memory_id: string }>(
+            "SELECT memory_id FROM assistant_reply_used_memories WHERE reply_id = $1::text ORDER BY memory_id",
+            [replyId],
+          );
+          return found.rows.map((row) => row.memory_id);
+        },
         softDeleteProduct: async (id, deletedAt) => {
           // As PostgresProductStore.softDelete does, on this client: a deleted or replaced product changes nothing.
           const changed = await client.query(

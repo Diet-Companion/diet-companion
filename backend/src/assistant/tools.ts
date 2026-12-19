@@ -1112,8 +1112,35 @@ async function forgetMemory(ctx: ToolContext, input: unknown): Promise<ToolResul
   } catch {
     throw new SaveFailedError("a save failed");
   }
+  // The newest reply only used memories that still exist: nothing is deleted and the server names them (REQ-032/AC-019).
+  if (ctx.tx.onlyUsed.length > 0) return refusal({ error: "memory.only_used" });
   ctx.tx.nothingToForget = true;
   return refusal({ error: "memory.nothing_to_forget" });
+}
+
+/**
+ * report_used_memories (ADR-053/C-001, REQ-032/AC-019): the model reports the ids of the memories that shaped this reply.
+ * The server accepts only ids of memories that exist, drops any memory the same reply saves, replaces or forgets when it
+ * stores the reply, and records the rest with the reply. Any unknown id is a tool error and nothing is recorded. It
+ * changes no data, so it records no undo record. It is refused in the message that answers 'forget that'.
+ */
+async function reportUsedMemories(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).length !== 1 || !Array.isArray(input.memory_ids)) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  const ids = input.memory_ids as unknown[];
+  if (ids.length === 0 || ids.some((id) => typeof id !== "string" || id === "")) return refusal({ error: "tool.input_invalid" });
+  if (ctx.tx.forgotten.length > 0 || ctx.tx.nothingToForget || ctx.tx.onlyUsed.length > 0) {
+    return refusal({ error: "change.one_per_message" });
+  }
+  let checked: { unknown: string[] };
+  try {
+    checked = await ctx.tx.reportUsedMemories([...new Set(ids as string[])]);
+  } catch {
+    throw new SaveFailedError("a save failed");
+  }
+  if (checked.unknown.length > 0) return refusal({ error: "memory.not_found" });
+  return result({ reported: true });
 }
 
 /** Runs one tool by its fixed name. An unknown name or an input that does not fit the schema is an error result. */
@@ -1138,5 +1165,6 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "answer_note_conflict") return answerNoteConflict(ctx, input);
   if (name === "replace_memory") return replaceMemory(ctx, input);
   if (name === "forget_memory") return forgetMemory(ctx, input);
+  if (name === "report_used_memories") return reportUsedMemories(ctx, input);
   return refusal({ error: "tool.unknown" });
 }
