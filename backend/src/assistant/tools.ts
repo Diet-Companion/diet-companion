@@ -934,12 +934,19 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
   if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined || ctx.tx.forgotten.length > 0) {
     return refusal({ error: "memory.conflict_pending" });
   }
+  // One memory write per message, so 'forget that' has one memory to delete (operator decision on #571).
+  if (memoryWritten(ctx)) return refusal({ error: "change.one_per_message" });
   try {
     const saved = await ctx.tx.saveMemory(text);
     return result({ saved_memory_id: saved.id });
   } catch (error) {
     return limitRefusal(ctx, error);
   }
+}
+
+/** True once this message saved or replaced a memory: a message writes at most one memory. */
+function memoryWritten(ctx: ToolContext): boolean {
+  return ctx.tx.savedMemories.length > 0 || ctx.tx.replacedMemories.length > 0;
 }
 
 /** The refusal of a save at the limit of 100: nothing is saved and the reply asks which to drop (ADR-036/C-002). */
@@ -965,6 +972,7 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
     return refusal({ error: "memory.conflict_pending" });
   }
   if (ctx.tx.savedMemories.some((memory) => memory.text === candidate.text)) return refusal({ error: "memory.already_saved" });
+  if (memoryWritten(ctx) || ctx.tx.forgotten.length > 0) return refusal({ error: "change.one_per_message" });
   try {
     const saved = await ctx.tx.saveMemory(candidate.text, "noticed");
     return result({ saved_memory_id: saved.id });
@@ -1071,7 +1079,7 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
     ctx.tx.askedNote ||
     ctx.tx.noteAnswer !== undefined ||
     ctx.tx.askedLimit ||
-    ctx.tx.replacedMemories.length > 0 ||
+    memoryWritten(ctx) ||
     ctx.tx.forgotten.length > 0
   ) {
     return refusal({ error: "memory.conflict_pending" });

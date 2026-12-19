@@ -392,7 +392,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
         `Nothing was deleted: the last reply saved no memory. It used ${tx.onlyUsed.map((memory) => `"${memory.text}"`).join(" and ")}. You can delete one on the memory page.`,
       );
     }
-    if (tx.nothingToForget) lead.push("There is no memory to forget: the last reply neither saved nor used one.");
+    if (tx.nothingToForget) lead.push("There is no memory to forget.");
     // The Owner's answer to a question about a planning note: nothing is saved and the note stays as it is (REQ-032/AC-016, AC-018).
     if (tx.noteAnswer === "change_advised") {
       lead.push("Nothing was saved and your planning note is unchanged. To keep the new fact, change the note on the notes screen first; once it is changed, tell me the fact again and I will remember it.");
