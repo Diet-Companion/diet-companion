@@ -80,7 +80,7 @@ permissions: {}
 env:
   # Pinned staff commit (S-GEN-016). The orchestrator re-pins this after the staff harness PR
   # merges, and later to a release tag's commit.
-  STAFF_SHA: c8ee76673ebc8d4ca8748b20b4ee777795d7217b
+  STAFF_SHA: c367118d786f408b5ac1bbd623d10e167cb02999
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
@@ -960,12 +960,21 @@ jobs:
             --record "$WORK/run/run-record.json"
 
       # Runs proposed code. Its result is advisory: the write stage shape-checks it (S-DEV-042).
+      # The first draft of a build (trigger `ticket`, round 0) whose SQL changes with no database test fails here, so
+      # the fix-up round adds the test (S-DEV-014). Later rounds report it, and the code diff check flags the PR.
       - name: Build and test the base and the change
         if: steps.size.outputs.dropped != 'true'
         timeout-minutes: 30
+        env:
+          TRIGGER: ${{ needs.gate.outputs.trigger }}
+          ROUND: ${{ needs.gate.outputs.round }}
         run: |
+          set -euo pipefail
+          send_back=()
+          if [ "$TRIGGER" = ticket ] && [ "$ROUND" = 0 ]; then send_back=(--send-back); fi
           python staff/harness/work_sandbox.py test --input "$WORK/run/dev-meta.json" \
-            --base base --head head --out-dir "$WORK/sandbox/logs" --out "$WORK/sandbox/sandbox.json"
+            --base base --head head --out-dir "$WORK/sandbox/logs" --out "$WORK/sandbox/sandbox.json" \
+            --applied "$WORK/sandbox/applied.json" "${send_back[@]}"
 
       - name: Upload the test result and logs
         if: always() && steps.size.outputs.dropped != 'true'
