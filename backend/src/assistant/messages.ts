@@ -325,7 +325,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       if (loop.ok && spend) warnMonth = await warningMonth(spend);
       // The undo rows go in with the reply's id before the commit, so they commit or roll back with the writes.
       let toFinish: LoopResult = loop;
-      if (loop.ok && tx.hasUndoRecords()) {
+      if (loop.ok && tx.needsReplyId()) {
         try {
           reserved = deps.conversations.reserveIds();
           await tx.flushUndo(reserved.reply);
@@ -385,6 +385,13 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const askedMemoryIds = tx.askedMemoryIds ?? [];
     // 'Forget that' says which memory it deleted, or that there was none (REQ-032/AC-013, AC-014), from the stored text.
     for (const memory of tx.forgotten) lead.push(`Forgot the memory: ${memory.text}`);
+    // A newest reply that only used memories: nothing is deleted. The server names the ones that still exist, in their
+    // current text, and says where to delete one (REQ-032/AC-019, decision on #570).
+    if (tx.onlyUsed.length > 0) {
+      lead.push(
+        `Nothing was deleted: the last reply saved no memory. It used ${tx.onlyUsed.map((memory) => `"${memory.text}"`).join(" and ")}. You can delete one on the memory page.`,
+      );
+    }
     if (tx.nothingToForget) lead.push("There is no memory to forget: the last reply neither saved nor used one.");
     // The Owner's answer to a question about a planning note: nothing is saved and the note stays as it is (REQ-032/AC-016, AC-018).
     if (tx.noteAnswer === "change_advised") {
@@ -407,7 +414,9 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
                   ? "replaced"
                   : tx.forgotten.length > 0
                     ? "forgotten"
-                    : tx.nothingToForget
+                    : tx.onlyUsed.length > 0
+                      ? "only_used_memories"
+                      : tx.nothingToForget
                       ? "nothing_to_forget"
                       : tx.savedMemories.some((memory) => memory.origin === "stated")
                         ? "stated_saved"
@@ -496,6 +505,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       saved_memory_ids: savedMemoryIds,
       removed_memory_ids: removedMemoryIds,
       asked_memory_ids: askedMemoryIds,
+      // IF-001@2.7.0 (ADR-052/C-007): the memories this reply used; on the used-only refusal, the ones it names.
+      used_memory_ids: tx.usedMemoryIds,
     });
   });
 }

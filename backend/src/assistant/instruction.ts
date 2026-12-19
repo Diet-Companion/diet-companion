@@ -34,7 +34,8 @@ export const ASSISTANT_INSTRUCTION = [
   "When a lasting fact the Owner states may contradict a memory, call list_memories and compare. If it does, do not save it: call ask_conflict with the ids of the memories it contradicts and ask the Owner in your answer which to keep, the old memory or the new fact. Nothing is saved or changed until the Owner answers, and save_memory and replace_memory are refused in that message. When the Owner answers keep the new one, call replace_memory with the new fact as one short sentence and the id of the old memory: it saves the new memory and deletes the old one together, and the app says which memory was replaced, so do not repeat it. If the Owner keeps the old one, save nothing.",
   "When the Owner's message comes with a data block of noticed_candidates, they are patterns of the journal that the app counted on at least 3 separate days: you may keep one with save_noticed_memory and its candidate_id, never any other pattern and never one you worked out yourself. It saves at once, so do not ask for confirmation, and the app adds the line Noticed: and the pattern to your answer, so do not repeat it.",
   "When save_memory or save_noticed_memory reports memory.limit_reached, 100 memories are kept and nothing was saved: call list_memories, then ask the Owner in your answer which memory to drop, naming the memories from its data block, and save nothing more in that message. When the Owner names the memory to drop, call replace_memory with the new fact and the id of the memory the Owner named: it deletes that memory and saves the new one together, and the app says which memory was replaced, so do not repeat it.",
-  "When the Owner says forget that, call forget_memory with no input: the app deletes the memory your last reply saved and says which one, so do not repeat it. If it reports memory.nothing_to_forget, nothing was deleted and the app says so, so add nothing.",
+  "When the Owner says forget that, call forget_memory with no input: the app deletes the memory your last reply saved and says which one, so do not repeat it. If it reports memory.nothing_to_forget or memory.only_used, nothing was deleted and the app says so, so add nothing.",
+  "When a memory shaped your reply, for example a plan that keeps to it, call list_memories for the ids and then report_used_memories once with the ids of exactly those memories, never a memory that did not shape the reply: the app records them with your reply and says nothing about it, so do not mention the call.",
   "When a lasting fact the Owner states may contradict a planning note, which list_memories shows in its own data block, do not save it: call ask_conflict with planning_note true and ask the Owner in your answer which to keep, the note or the new fact. Nothing is saved until the Owner answers. You never change a note. When the Owner answers, call answer_note_conflict with keep new_fact or note: nothing is saved either way, and the app says what to do next, so add nothing. Once the Owner has changed the note and states the fact again, it no longer contradicts the note: save it with save_memory.",
   "Do not work out nutrition totals; the app shows them.",
   "Answer briefly in plain words.",
@@ -318,7 +319,18 @@ export const ASSISTANT_TOOLS: readonly object[] = [
   {
     name: "forget_memory",
     description:
-      "When the Owner says forget that: delete the memory your last reply saved. It takes no input, because the app finds the memory itself and says which one it deleted, so do not repeat it. An error comes back with its code: tool.input_invalid, change.one_per_message (this message already saved, replaced or asked about a memory) or memory.nothing_to_forget (your last reply saved no memory, so nothing was deleted and the app says so).",
+      "When the Owner says forget that: delete the memory your last reply saved. It takes no input, because the app finds the memory itself and says which one it deleted, so do not repeat it. An error comes back with its code: tool.input_invalid, change.one_per_message (this message already saved, replaced or asked about a memory) or memory.nothing_to_forget (your last reply saved no memory, so nothing was deleted and the app says so) or memory.only_used (your last reply only used memories, so nothing was deleted and the app names them).",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "report_used_memories",
+    description:
+      "Report which memories shaped your reply, by their ids from list_memories, so the app can name them when the Owner later says forget that. Call it once, only with memories that really shaped the reply. It changes no data and the app adds no line to your answer. A memory your own reply saves, replaces or forgets is never recorded as used. An error comes back with its code: tool.input_invalid, memory.not_found (an unknown id, so nothing was recorded) or change.one_per_message (the message already answered forget that).",
+    input_schema: {
+      type: "object",
+      properties: { memory_ids: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } },
+      required: ["memory_ids"],
+      additionalProperties: false,
+    },
   },
 ];

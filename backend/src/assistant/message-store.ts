@@ -100,6 +100,13 @@ export interface MessageHandle {
    */
   readUndo(replyIds: readonly string[]): Promise<UndoRead>;
   /**
+   * Writes the memories one reply used, in the same transaction (ADR-053/C-002). Call it once per reply; the rows go with
+   * the transaction on a rollback.
+   */
+  writeUsedMemories(replyId: string, memoryIds: readonly string[]): Promise<void>;
+  /** The ids of the memories a stored reply used, in the order written; [] when it used none (ADR-053/C-002). */
+  readUsedMemories(replyId: string): Promise<string[]>;
+  /**
    * Soft-deletes a product with the effects of deleteProduct (R-006, ADR-027/C-003). True when it was deleted now;
    * false when it was already deleted, was replaced by a newer version, or is unknown: it is then left as it is.
    */
