@@ -32,6 +32,8 @@ interface Session {
 export class InMemoryMessageStore implements MessageStore {
   /** The assistant_undo rows. Replaced, never edited in place. */
   private undoRows: readonly UndoRow[] = [];
+  /** The assistant_reply_used_memories rows (ADR-053/C-002). Replaced, never edited in place. */
+  private usedRows: ReadonlyArray<{ reply_id: string; memory_id: string }> = [];
   /** The end of the undo lock queue: a run that reads undo rows waits for the run that read them before it. */
   private undoTail: Promise<void> = Promise.resolve();
 
@@ -134,6 +136,15 @@ export class InMemoryMessageStore implements MessageStore {
           undone: replyIds.filter((id) => named.has(id)),
         };
       },
+      writeUsedMemories: async (replyId, memoryIds) => {
+        const added = memoryIds.map((memory_id) => ({ reply_id: replyId, memory_id }));
+        this.usedRows = [...this.usedRows, ...added];
+        undo.push(() => {
+          this.usedRows = this.usedRows.filter((row) => !added.includes(row));
+        });
+      },
+      readUsedMemories: async (replyId) =>
+        this.usedRows.filter((row) => row.reply_id === replyId).map((row) => row.memory_id),
       softDeleteProduct: async (id, at) => {
         if (!this.products) throw new Error("this store has no product operations");
         const store = this.products;
