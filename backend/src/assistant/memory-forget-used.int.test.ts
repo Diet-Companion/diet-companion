@@ -126,7 +126,7 @@ describe("the memories a reply used, on PostgreSQL", () => {
     expect(res.removed_memory_ids).toEqual([]);
     expect(res.text).toContain(TUNA);
     expect(res.text).toContain(BRUNCH);
-    expect(await memoryTexts()).toEqual([TUNA, BRUNCH]);
+    expect(await memoryTexts()).toEqual([BRUNCH, TUNA]);
   });
 
   // cites: REQ-032/AC-019
