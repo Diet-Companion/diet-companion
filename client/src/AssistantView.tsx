@@ -27,6 +27,7 @@ export interface AssistantChatViewProps {
   onText: (text: string) => void;
   onSend: () => void;
   onPhoto?: (file: File) => void;
+  onRemovePhoto?: () => void;
   onHistory: () => void;
   onBack: () => void;
 }
@@ -90,6 +91,16 @@ export function AssistantChatView(props: AssistantChatViewProps) {
         </div>
         {state.photo ? (
           <p data-testid="assistant-photo-added">{`Photo added: ${state.photo.name}`}</p>
+        ) : null}
+        {state.photo ? (
+          <button
+            type="button"
+            data-testid="assistant-photo-remove"
+            disabled={state.pending}
+            onClick={() => props.onRemovePhoto?.()}
+          >
+            Remove photo
+          </button>
         ) : null}
         {state.photoRefused ? (
           <p role="alert" data-testid="assistant-photo-refused">

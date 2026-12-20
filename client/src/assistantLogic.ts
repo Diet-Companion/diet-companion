@@ -91,6 +91,12 @@ export function addPhoto(state: ChatState, file: File): ChatState {
   return { ...state, photo: file, photoRefused: false, photoProblem: null };
 }
 
+/** Takes the photo off the unsent message; the typed text stays as it was (REQ-031/AC-027). */
+export function removePhoto(state: ChatState): ChatState {
+  if (state.pending) return state;
+  return { ...state, photo: null, photoRefused: false, photoProblem: null, needsText: false };
+}
+
 /**
  * A photo with blank text is not sent: the screen asks for text and nothing is sent or saved (REQ-031/AC-025).
  * Returns the state to show, or null when the message may go out.

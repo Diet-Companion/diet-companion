@@ -6,6 +6,7 @@ import {
   checkBeforeSend,
   checkPhoto,
   refusePhoto,
+  removePhoto,
   openChat,
   openHistory,
   openHistoryItem,
@@ -110,6 +111,7 @@ export function AssistantScreen(props: AssistantScreenProps) {
         onText={(text) => setPhase((p) => (p.name === "ready" ? { ...p, chat: typeText(p.chat, text) } : p))}
         onSend={() => void send()}
         onPhoto={(file) => void pickPhoto(file)}
+        onRemovePhoto={() => setPhase((p) => (p.name === "ready" ? { ...p, chat: removePhoto(p.chat) } : p))}
         onHistory={() => void showHistory()}
         onBack={props.onBack}
       />
