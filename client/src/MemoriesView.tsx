@@ -11,8 +11,15 @@ export interface MemoriesViewProps {
   onChange: (text: string) => void;
   onSave: () => void;
   onCancel: () => void;
+  /** Delete was tapped: asks first, deletes nothing (REQ-032/AC-022). */
   onDelete: (memory: Memory) => void;
   onBack: () => void;
+  /** The id of the memory whose delete question is shown, or null. */
+  confirming?: string | null;
+  /** The Owner chose delete in the question (REQ-032/AC-024). */
+  onConfirmDelete?: (memory: Memory) => void;
+  /** The Owner chose keep in the question (REQ-032/AC-023). */
+  onKeep?: () => void;
 }
 
 function errorText(error: "blank" | "too_long" | "failed"): string {
@@ -63,6 +70,19 @@ export function MemoriesView(props: MemoriesViewProps) {
                   Cancel
                 </button>
               </form>
+            ) : props.confirming === memory.id ? (
+              <div role="alertdialog" aria-label="Delete this memory?" data-testid="memory-delete-confirm">
+                <span data-testid="memory-text">{memory.text}</span>
+                <p data-testid="memory-delete-question">
+                  Delete this memory? It can't be brought back.
+                </p>
+                <button type="button" data-testid="memory-delete-yes" onClick={() => props.onConfirmDelete?.(memory)}>
+                  Delete it
+                </button>
+                <button type="button" data-testid="memory-delete-keep" onClick={() => props.onKeep?.()}>
+                  Keep it
+                </button>
+              </div>
             ) : (
               <>
                 <span data-testid="memory-text">{memory.text}</span>
