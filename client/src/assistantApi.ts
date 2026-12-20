@@ -32,6 +32,8 @@ export interface AssistantMessage {
   role: "owner" | "assistant";
   text: string;
   outcome: string | null;
+  /** True for an Owner message sent with a label photo; absent for older messages (IF-001@2.8.0, ADR-055/C-004). */
+  had_photo?: boolean;
 }
 
 export interface ConversationItem {
@@ -92,7 +94,9 @@ function parseMessage(raw: unknown): AssistantMessage | null {
   if (typeof id !== "string" || typeof text !== "string") return null;
   if (role !== "owner" && role !== "assistant") return null;
   if (outcome !== null && outcome !== undefined && typeof outcome !== "string") return null;
-  return { id, role, text, outcome: typeof outcome === "string" ? outcome : null };
+  const message: AssistantMessage = { id, role, text, outcome: typeof outcome === "string" ? outcome : null };
+  if (raw.had_photo === true) message.had_photo = true;
+  return message;
 }
 
 function parseConversation(raw: unknown): Conversation | null {

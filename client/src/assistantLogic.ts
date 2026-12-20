@@ -122,6 +122,7 @@ export async function sendMessage(api: Pick<AssistantApi, "sendMessage">, state:
   }
   const n = state.localCount;
   const owner: AssistantMessage = { id: `local-${n}`, role: "owner", text: sent, outcome: null };
+  if (state.photo) owner.had_photo = true;
   const reply: AssistantMessage = {
     id: `local-${n + 1}`,
     role: "assistant",
