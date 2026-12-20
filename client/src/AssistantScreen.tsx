@@ -4,6 +4,8 @@ import {
   addPhoto,
   canSend,
   checkBeforeSend,
+  checkPhoto,
+  refusePhoto,
   openChat,
   openHistory,
   openHistoryItem,
@@ -60,6 +62,15 @@ export function AssistantScreen(props: AssistantScreenProps) {
     setChat(next.state);
   }
 
+  // A photo that is too large or not an accepted image is refused here and not added (REQ-031/AC-022, AC-023).
+  async function pickPhoto(file: File) {
+    const problem = await checkPhoto(file);
+    setPhase((p) => {
+      if (p.name !== "ready") return p;
+      return { ...p, chat: problem ? refusePhoto(p.chat, problem) : addPhoto(p.chat, file) };
+    });
+  }
+
   async function showHistory() {
     const next = await openHistory(deps.assistant);
     if (next.kind === "unauthorized") {
@@ -98,7 +109,7 @@ export function AssistantScreen(props: AssistantScreenProps) {
         state={phase.chat}
         onText={(text) => setPhase((p) => (p.name === "ready" ? { ...p, chat: typeText(p.chat, text) } : p))}
         onSend={() => void send()}
-        onPhoto={(file) => setPhase((p) => (p.name === "ready" ? { ...p, chat: addPhoto(p.chat, file) } : p))}
+        onPhoto={(file) => void pickPhoto(file)}
         onHistory={() => void showHistory()}
         onBack={props.onBack}
       />

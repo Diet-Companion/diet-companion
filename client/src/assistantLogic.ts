@@ -4,7 +4,41 @@
 import type { AssistantApi, AssistantMessage, ConversationItem, FailureReason } from "./assistantApi";
 import type { TargetsApi } from "./targetsApi";
 
-export const NOT_SENT_TEXT = "Your message was not answered. Nothing was saved. Try again.";
+export const NOT_SENT_TEXT = "Your message was not sent. Nothing was saved. Your text and photo are kept: try again.";
+
+/** The photo limit of the label route (ADR-054/C-002). */
+export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+
+export type PhotoProblem = "too_large" | "bad_type";
+
+function startsWith(bytes: Uint8Array, at: number, sig: number[]): boolean {
+  return sig.every((b, i) => bytes[at + i] === b);
+}
+
+/** The accepted image type, decided from the file content and never from its name or declared type. */
+export function isAcceptedImage(head: Uint8Array): boolean {
+  const ascii = (at: number, s: string) => startsWith(head, at, [...s].map((c) => c.charCodeAt(0)));
+  if (startsWith(head, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return true; // png
+  if (startsWith(head, 0, [0xff, 0xd8, 0xff])) return true; // jpeg
+  if (ascii(0, "GIF87a") || ascii(0, "GIF89a")) return true; // gif
+  return ascii(0, "RIFF") && ascii(8, "WEBP"); // webp
+}
+
+/**
+ * Checks a chosen photo before it is added (REQ-031/AC-022, AC-023). A file of a type that is not accepted is
+ * reported as that, also when it is too large too. Returns null when the photo may be added.
+ */
+export async function checkPhoto(file: Blob): Promise<PhotoProblem | null> {
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (!isAcceptedImage(head)) return "bad_type";
+  if (file.size > MAX_PHOTO_BYTES) return "too_large";
+  return null;
+}
+
+/** A refused photo is not added; the typed text and any earlier photo stay (REQ-031/AC-022, AC-023). */
+export function refusePhoto(state: ChatState, problem: PhotoProblem): ChatState {
+  return { ...state, photoProblem: problem, photoRefused: false };
+}
 
 export interface ChatDeps {
   assistant: Pick<AssistantApi, "getConversation" | "sendMessage" | "listConversations">;
@@ -26,6 +60,8 @@ export interface ChatState {
   photoRefused?: boolean;
   /** Set when a send was tried with a photo and blank text: the screen asks for text (REQ-031/AC-025). */
   needsText?: boolean;
+  /** Set when the screen refused a chosen photo (REQ-031/AC-022, AC-023). */
+  photoProblem?: PhotoProblem | null;
 }
 
 export type ChatOpened = { kind: "ok"; chat: ChatState } | { kind: "unauthorized" } | { kind: "failed" };
@@ -51,8 +87,8 @@ export function typeText(state: ChatState, text: string): ChatState {
 
 /** Adds a photo to the message. A second one is refused and the first stays (REQ-031/AC-019). */
 export function addPhoto(state: ChatState, file: File): ChatState {
-  if (state.photo) return { ...state, photoRefused: true };
-  return { ...state, photo: file, photoRefused: false };
+  if (state.photo) return { ...state, photoRefused: true, photoProblem: null };
+  return { ...state, photo: file, photoRefused: false, photoProblem: null };
 }
 
 /**

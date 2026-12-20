@@ -93,6 +93,21 @@ export function AssistantChatView(props: AssistantChatViewProps) {
             A message holds one photo. The first photo stays.
           </p>
         ) : null}
+        {state.photoProblem === "too_large" ? (
+          <p role="alert" data-testid="assistant-photo-too-large">
+            The photo is too large. A photo can be at most 15 MiB.
+          </p>
+        ) : null}
+        {state.photoProblem === "bad_type" ? (
+          <p role="alert" data-testid="assistant-photo-bad-type">
+            The file type is not accepted. Use a png, jpeg, gif or webp image.
+          </p>
+        ) : null}
+        {state.error === "assistant.photo_invalid" ? (
+          <p role="alert" data-testid="assistant-photo-invalid">
+            The photo was refused: it is over 15 MiB or not a png, jpeg, gif or webp image.
+          </p>
+        ) : null}
         {state.needsText ? (
           <p role="alert" data-testid="assistant-needs-text">
             Type the text that names the shop before sending the photo.
