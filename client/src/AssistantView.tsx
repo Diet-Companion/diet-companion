@@ -13,6 +13,9 @@ function MessageList(props: { messages: AssistantMessage[] }) {
           data-outcome={m.role === "assistant" ? (m.outcome ?? undefined) : undefined}
         >
           <p>{m.text}</p>
+          {m.role === "owner" && m.had_photo === true ? (
+            <p data-testid="assistant-photo-marker">Photo sent, not kept</p>
+          ) : null}
         </li>
       ))}
     </ol>
