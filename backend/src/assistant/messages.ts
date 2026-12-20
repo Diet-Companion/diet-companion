@@ -1,5 +1,11 @@
-import type { ConversationProvider, ProductLookupProvider } from "@diet-companion/label-reader";
-import type { FastifyInstance } from "fastify";
+import {
+  sniffMediaType,
+  type ConversationProvider,
+  type LabelProvider,
+  type LabelValues,
+  type ProductLookupProvider,
+} from "@diet-companion/label-reader";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { requireOwner, sendError, type PlanRouteDeps } from "../plan.js";
 import type { BackendSpendMeter } from "../spend/meter.js";
 import { nextMonth } from "../spend/month.js";
@@ -8,7 +14,7 @@ import { isCalendarDate } from "../targets.js";
 import { todayIn } from "../today.js";
 import type { DayResult } from "../totals.js";
 import { oldestReadableDay, type ConversationStore, type StoredTurn } from "./conversation-store.js";
-import { runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
+import { LOOP_DEADLINE_MS, runLoop, type After, type FailureReason, type LoopResult } from "./loop.js";
 import type { MessageStore } from "./message-store.js";
 import { MessageTransaction, type ShownDay, type UndoneReply } from "./message-transaction.js";
 import { newDinnerState, type DinnerItem } from "./dinner.js";
@@ -30,6 +36,8 @@ export interface AssistantRouteDeps extends PlanRouteDeps {
   spend?: BackendSpendMeter;
   /** The lookup seam (CMP-003) that add_product_from_lookup reads through. Absent: the tool answers lookup.unavailable. */
   lookupProvider?: ProductLookupProvider;
+  /** The label seam (CMP-003) that reads the photo of a photo message. Absent: such a message fails with assistant.unavailable. */
+  labelProvider?: LabelProvider;
   /** The message transaction seam across the plan and product stores (ADR-046/C-015). */
   messages: MessageStore;
   /** The planning notes seam (REQ-023, REQ-028/AC-015): plan_options hands the notes to the model. Absent: none are sent. */
@@ -52,6 +60,68 @@ function readText(body: unknown): string | undefined {
   return text;
 }
 
+/** What a send's body holds: the text and at most one photo, or why it is refused (ADR-054/C-001, C-002). */
+type MessageBody = { ok: true; text: string; photo: Uint8Array | undefined } | { ok: false; code: "request.invalid" | "assistant.photo_invalid" };
+
+/**
+ * The body of a send: JSON {text}, or multipart/form-data with a required non-blank text part and at most one photo part
+ * (ADR-054/C-001). The photo is held in memory for the request only and never written anywhere (ADR-054/C-003). Check
+ * order: body shape (request.invalid), then the photo (assistant.photo_invalid: over the limit, or a type that the
+ * content does not show to be png, jpeg, gif or webp).
+ */
+async function readBody(request: FastifyRequest): Promise<MessageBody> {
+  if (!request.isMultipart()) {
+    const text = readText(request.body);
+    return text === undefined ? { ok: false, code: "request.invalid" } : { ok: true, text, photo: undefined };
+  }
+  let text: string | undefined;
+  let photo: Uint8Array | undefined;
+  let shapeOk = true;
+  let tooLarge = false;
+  try {
+    for await (const part of request.parts()) {
+      if (part.type === "field") {
+        if (part.fieldname !== "text" || text !== undefined || typeof part.value !== "string") shapeOk = false;
+        else text = part.value;
+        continue;
+      }
+      if (part.fieldname !== "photo" || photo !== undefined || tooLarge) {
+        shapeOk = false;
+        part.file.resume();
+        continue;
+      }
+      try {
+        photo = await part.toBuffer();
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "FST_REQ_FILE_TOO_LARGE") throw error;
+        tooLarge = true;
+      }
+    }
+  } catch {
+    return { ok: false, code: "request.invalid" };
+  }
+  if (!shapeOk || text === undefined || text.trim() === "") return { ok: false, code: "request.invalid" };
+  if (tooLarge || (photo !== undefined && sniffMediaType(photo) === undefined)) {
+    return { ok: false, code: "assistant.photo_invalid" };
+  }
+  return { ok: true, text, photo };
+}
+
+/** The values read from a label as a data block of the Owner's turn; a value not read is shown as not read (ADR-055/C-001). */
+function labelBlock(read: LabelValues): string {
+  const shown = (value: string | number | null): string | number => (value === null ? "not read" : value);
+  const values = {
+    name: shown(read.name),
+    shop: shown(read.shop),
+    brand: shown(read.brand),
+    calories: shown(read.calories),
+    protein: shown(read.protein),
+    fat: shown(read.fat),
+  };
+  // A read value cannot close the block: every less-than sign is escaped.
+  return `<data kind="label_read">${JSON.stringify(values).replaceAll("<", "&lt;")}</data>`;
+}
+
 function safeToken(value: unknown): string | undefined {
   return typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : undefined;
 }
@@ -65,6 +135,8 @@ function toMessage(turn: StoredTurn) {
     created_at: turn.created_at.toISOString(),
     outcome: turn.outcome,
     screen_ref: turn.screen_ref,
+    // IF-001@2.8.0 (ADR-055/C-004): set only for an Owner message sent with a photo. The read values are never returned.
+    ...(turn.role === "owner" && turn.photo_read != null ? { had_photo: true } : {}),
   };
 }
 
@@ -243,10 +315,25 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     if (!(await requireOwner(deps, request))) {
       return sendError(request, reply, 401, "auth.required", "No valid Owner session.");
     }
-    const text = readText(request.body);
-    if (text === undefined) {
-      return sendError(request, reply, 400, "request.invalid", "The body needs a text that is not blank, and nothing else.");
+    const body = await readBody(request);
+    if (!body.ok) {
+      return body.code === "assistant.photo_invalid"
+        ? sendError(
+            request,
+            reply,
+            400,
+            "assistant.photo_invalid",
+            "The photo is over 15 MiB or is not a png, jpeg, gif or webp image, so nothing was saved.",
+          )
+        : sendError(
+            request,
+            reply,
+            400,
+            "request.invalid",
+            "The body needs a text that is not blank, and at most one photo, and nothing else.",
+          );
     }
+    const { text, photo } = body;
     const header = request.headers["x-run-id"];
     const runId = typeof header === "string" ? header : undefined;
     const logOutcome = (code: string): void => deps.log(`assistant run_id=${safeToken(runId) ?? "none"} outcome=${code}`);
@@ -286,7 +373,27 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       logOutcome("history_purge_failed");
     }
     const earlier = await deps.conversations.turnsOf(today);
-    const history = earlier.map((turn) => ({ role: turn.role === "owner" ? "user" : "assistant", content: turn.text }));
+    // A photo message's read values go back to the model, as data, with the turn that carried the photo (ADR-055/C-003).
+    const history = earlier.map((turn) => ({
+      role: turn.role === "owner" ? "user" : "assistant",
+      content: turn.photo_read != null && turn.role === "owner" ? `${turn.text}\n\n${turn.photo_read}` : turn.text,
+    }));
+    // The photo is read once, before the loop, with no retry; the time left of the 60 seconds is the deadline. It is held
+    // in memory for this request only and dropped after the read: it is in no model request of the loop (ADR-055/C-001).
+    let labelRead: LabelValues | undefined;
+    if (photo !== undefined) {
+      try {
+        if (!deps.labelProvider) throw new Error("no label provider");
+        const left = LOOP_DEADLINE_MS - (clock().getTime() - receivedAt.getTime());
+        if (left <= 0) return fail("assistant.timeout");
+        labelRead = await deps.labelProvider.readLabel(photo, runId, left);
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        if (code === "provider.budget_stopped") return limitReached();
+        return fail(code === "provider.timeout" ? "assistant.timeout" : "assistant.unavailable");
+      }
+    }
+    const photoRead = labelRead === undefined ? undefined : labelBlock(labelRead);
     const tx = new MessageTransaction(deps.messages, today, receivedAt);
     // The replies of today's conversation, oldest first: the only ones an undo may reverse (ADR-034/C-015, REQ-027/AC-017).
     tx.undoReplyIds = earlier.filter((turn) => turn.role === "assistant").map((turn) => turn.id);
@@ -301,7 +408,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       noticed = [];
     }
     const offered = candidatesBlock(noticed);
-    const modelText = offered === "" ? text : `${text}\n\n${offered}`;
+    const withPhoto = photoRead === undefined ? text : `${text}\n\n${photoRead}`;
+    const modelText = offered === "" ? withPhoto : `${withPhoto}\n\n${offered}`;
     let result: LoopResult;
     let warnMonth: string | undefined;
     // The ids of the Owner message and the reply, reserved only when this message wrote something (ADR-034/C-014).
@@ -315,7 +423,11 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
           maxToolCalls: deps.maxToolCalls,
           runId,
           runTool: (name, input) =>
-            runTool({ deps, tx, lookup: deps.lookupProvider, runId, dinner, notes: deps.notes, noticed }, name, input),
+            runTool(
+              { deps, tx, lookup: deps.lookupProvider, runId, dinner, notes: deps.notes, noticed, ...(labelRead ? { labelRead } : {}) },
+              name,
+              input,
+            ),
         },
         history,
         modelText,
@@ -470,7 +582,7 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     }
     const stored = await deps.conversations.append(
       today,
-      { text, at: receivedAt, id: reserved?.owner },
+      { text, at: receivedAt, id: reserved?.owner, ...(photoRead === undefined ? {} : { photo_read: photoRead }) },
       { text: answer, outcome, screen_ref: screenRef, at: clock(), id: reserved?.reply },
     );
     // Only an answered, stored reply marks the month warned, so a failed message never does.

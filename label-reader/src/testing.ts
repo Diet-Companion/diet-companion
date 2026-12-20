@@ -46,6 +46,8 @@ async function requireAllowed(meter: SpendMeter): Promise<void> {
 export interface FakeLabelCall {
   photoLength: number;
   runId?: string;
+  /** The deadline the caller passed, when it passed one (ADR-055/C-001). */
+  deadlineMs?: number;
 }
 
 export interface FakeLabelProvider extends LabelProvider {
@@ -65,9 +67,13 @@ export function createFakeLabelProvider(
   const calls: FakeLabelCall[] = [];
   return {
     calls,
-    async readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues> {
+    async readLabel(photo: Uint8Array, runId?: string, deadlineMs?: number): Promise<LabelValues> {
       await requireAllowed(meter);
-      calls.push(runId === undefined ? { photoLength: photo.length } : { photoLength: photo.length, runId });
+      calls.push({
+        photoLength: photo.length,
+        ...(runId === undefined ? {} : { runId }),
+        ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      });
       if (result instanceof Error) throw result;
       await recordSafely(meter, usageOf(options.usage));
       return {

@@ -20,6 +20,11 @@
     "input_schema": { "type": "object", "properties": { "name": { "type": "string", "minLength": 1 }, "shop": { "type": "string", "minLength": 1 } }, "required": ["name"], "additionalProperties": false }
   },
   {
+    "name": "add_product_from_label",
+    "description": "Add a product to the catalog from the label photo that came with the Owner's message. Give the shop the Owner named, and a name only when the label gave none, and no nutrient values: the app saves the values it read from the photo, shown to you in the label_read data block. It saves at once, only when the name, the shop and calories, protein and fat were read and are plausible, and the product is not already in the catalog. The result is a data block with the saved values, or an error with its code: label.no_photo (the message has no photo), product.shop_missing, product.values_missing (with the missing values), product.implausible (with the value and its limit) or product.duplicate_name_shop.",
+    "input_schema": { "type": "object", "properties": { "name": { "type": "string", "minLength": 1 }, "shop": { "type": "string", "minLength": 1 } }, "additionalProperties": false }
+  },
+  {
     "name": "change_entry",
     "description": "Change the amount of an entry in today's log. Give the product's name as the Owner said it and the new amount: grams or pieces, a whole number of 1 or more. The app finds the entry itself: among today's entries whose product name contains the name, ignoring letter case, it changes the one saved last when they are all the same product. When they are different products and none is named exactly as given, it changes nothing and comes back as entry.ambiguous with the product names in a data block. It changes one entry per message, and not in a message that also logs. It cannot change the meal, the product or the day, remove an entry, or reach earlier days. An error comes back with its code: entry.no_match, entry.ambiguous, day.closed, entry.invalid (with its reasons, such as piece_without_weight), change.one_per_message or tool.input_invalid. Nothing changes on an error.",
     "input_schema": { "type": "object", "properties": { "product_name": { "type": "string", "minLength": 1 }, "grams": { "type": "integer", "minimum": 1 }, "pieces": { "type": "integer", "minimum": 1 } }, "required": ["product_name"], "additionalProperties": false }
