@@ -60,7 +60,8 @@ export type GetResult =
   | { kind: "failed" };
 
 export interface AssistantApi {
-  sendMessage(text: string): Promise<SendResult>;
+  /** With a photo the body is multipart/form-data with a `text` part and one `photo` part (IF-001@2.8.0, ADR-054/C-001). */
+  sendMessage(text: string, photo?: Blob): Promise<SendResult>;
   listConversations(): Promise<ListResult>;
   getConversation(date: string): Promise<GetResult>;
 }
@@ -135,13 +136,26 @@ async function sendResult(res: Response): Promise<SendResult> {
 
 export function createAssistantApi(fetchFn: FetchLike, newRunId: () => string): AssistantApi {
   return {
-    async sendMessage(text) {
+    async sendMessage(text, photo) {
       try {
-        const res = await fetchFn("/assistant/messages", {
-          method: "POST",
-          headers: { "X-Run-Id": newRunId(), "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
-        });
+        let res: Response;
+        if (photo) {
+          // No Content-Type header: the browser sets the multipart boundary itself.
+          const form = new FormData();
+          form.append("text", text);
+          form.append("photo", photo);
+          res = await fetchFn("/assistant/messages", {
+            method: "POST",
+            headers: { "X-Run-Id": newRunId() },
+            body: form,
+          });
+        } else {
+          res = await fetchFn("/assistant/messages", {
+            method: "POST",
+            headers: { "X-Run-Id": newRunId(), "Content-Type": "application/json" },
+            body: JSON.stringify({ text }),
+          });
+        }
         return await sendResult(res);
       } catch {
         return { kind: "failed", reason: "failed" };
