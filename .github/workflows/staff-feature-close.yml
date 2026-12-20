@@ -1,0 +1,117 @@
+# Staff feature close: closes a feature's ticket once every ticket of its approved list is closed (S-GEN-084).
+#
+# HUMAN-AUTHORED. Only the human edits and merges this file (S-GEN-025, G2). Agents never change workflows.
+#
+# No model. It runs when an issue closes and acts only on a build ticket the staff-planning app opened. The staff harness
+# (close_feature.py) says exactly when: the feature is open, its latest approved list names the ticket and is unedited,
+# and every ticket of that list is closed as completed. Anything else changes nothing.
+#
+# Two jobs, so reading and writing use different tokens (S-SEC-002):
+#   decide  The workflow's own read-only token reads the ticket, the feature, its list and the Developer PRs.
+#   close   Holds the planning App's token. It sees only the decision, then posts its comment and closes the feature.
+# Tracker text reaches scripts only through the API, never through ${{ }} in a script.
+name: staff-feature-close
+run-name: "feature close after #${{ github.event.issue.number }}"
+
+on:
+  issues:
+    types: [closed]
+
+permissions: {}
+
+# One at a time, so two tickets closing together can't both close the feature.
+concurrency:
+  group: staff-feature-close
+  cancel-in-progress: false
+
+env:
+  STAFF_SHA: 26bb2139cfbcf8fcde0f006ce3e655bae2459e58     # pinned staff commit (S-GEN-016)
+  STAFF_REPO: Diet-Companion/staff
+
+jobs:
+  decide:
+    # Only a ticket a bot opened can be a listed build ticket. The harness checks the app's own account ID.
+    if: github.event.issue.user.type == 'Bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      close: ${{ steps.decide.outputs.close }}
+    steps:
+      - name: Fetch the staff harness at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q staff
+          git -C staff fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$STAFF_SHA"
+          git -C staff checkout -q FETCH_HEAD
+          [ "$(git -C staff rev-parse HEAD)" = "$STAFF_SHA" ]
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install harness dependencies (exact versions, S-SEC-009)
+        run: python -m pip install --no-deps --only-binary ':all:' -q -r staff/harness/requirements.txt
+      - name: Decide whether the feature is done
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/close"
+          python staff/harness/close_feature.py decide --repo "$REPO" --issue "$ISSUE" \
+            --operators staff/governance/operators.yml --identities staff/governance/identities.yml \
+            --out "$RUNNER_TEMP/close/decision.json"
+          close=$(python -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["close"] is True else "false")' \
+            "$RUNNER_TEMP/close/decision.json")
+          echo "close=$close" >> "$GITHUB_OUTPUT"
+      - name: Keep the decision for the close job
+        if: steps.decide.outputs.close == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feature-close-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/close/decision.json
+          retention-days: 7
+
+  close:
+    needs: decide
+    if: needs.decide.outputs.close == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fetch the staff harness at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q staff
+          git -C staff fetch -q --depth 1 "https://github.com/${STAFF_REPO}.git" "$STAFF_SHA"
+          git -C staff checkout -q FETCH_HEAD
+          [ "$(git -C staff rev-parse HEAD)" = "$STAFF_SHA" ]
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install harness dependencies (exact versions, S-SEC-009)
+        run: python -m pip install --no-deps --only-binary ':all:' -q -r staff/harness/requirements.txt
+      # The staff-planning identity (S-GEN-026). It may only open, comment on and close tickets.
+      - name: Mint the planning App token (issues write, this repo only)
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.PLANNING_APP_ID }}
+          private-key: ${{ secrets.PLANNING_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+      - name: Download the decision
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: feature-close-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/close
+      - name: Close the feature
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: python staff/harness/close_feature.py close --repo "$REPO" --decision "$RUNNER_TEMP/close/decision.json"
