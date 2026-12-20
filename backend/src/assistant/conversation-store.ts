@@ -7,6 +7,11 @@ export interface StoredTurn {
   outcome: string | null;
   screen_ref: string | null;
   created_at: Date;
+  /**
+   * Set on the Owner turn of a photo message: the values read from the label as text, never the photo (ADR-055/C-003).
+   * Null or absent on every other turn.
+   */
+  photo_read?: string | null;
 }
 
 /**
@@ -36,7 +41,7 @@ export interface ConversationStore {
   /** Stores the Owner message and the reply; gives the reply's number in the day's conversation, from 1. */
   append(
     day: string,
-    owner: { text: string; at: Date; id?: string | undefined },
+    owner: { text: string; at: Date; id?: string | undefined; photo_read?: string | undefined },
     reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
   ): Promise<{ replyNumber: number }>;
 }
@@ -91,7 +96,7 @@ export class InMemoryConversationStore implements ConversationStore {
 
   async append(
     day: string,
-    owner: { text: string; at: Date; id?: string | undefined },
+    owner: { text: string; at: Date; id?: string | undefined; photo_read?: string | undefined },
     reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
   ): Promise<{ replyNumber: number }> {
     const turns = this.days.get(day) ?? [];
@@ -105,6 +110,7 @@ export class InMemoryConversationStore implements ConversationStore {
         outcome: null,
         screen_ref: null,
         created_at: owner.at,
+        ...(owner.photo_read === undefined ? {} : { photo_read: owner.photo_read }),
       },
       {
         id: reply.id ?? this.newId(),

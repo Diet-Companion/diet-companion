@@ -246,7 +246,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
   const meter = options.meter ?? UNMETERED;
   const log = options.log ?? (() => undefined);
 
-  async function read(photo: Uint8Array): Promise<LabelValues> {
+  async function read(photo: Uint8Array, deadlineMs?: number): Promise<LabelValues> {
     // Asked first, before anything is built or sent: a refusal sends no request (ADR-035/C-021).
     if (!(await meter.allow())) {
       throw new LabelProviderError("provider.budget_stopped", "The spend meter stopped the call.");
@@ -280,7 +280,7 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
           "anthropic-version": "2023-06-01",
         },
         body,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(deadlineMs === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, deadlineMs))),
       });
     } catch (error) {
       if (isTimeout(error)) throw new LabelProviderError("provider.timeout", "The provider call timed out.");
@@ -302,10 +302,10 @@ export function createAnthropicLabelProvider(options: AnthropicLabelProviderOpti
   }
 
   return {
-    async readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues> {
+    async readLabel(photo: Uint8Array, runId?: string, deadlineMs?: number): Promise<LabelValues> {
       const id = runId ?? "none";
       try {
-        const values = await read(photo);
+        const values = await read(photo, deadlineMs);
         log(`label.read run_id=${id} outcome=ok`);
         return values;
       } catch (error) {

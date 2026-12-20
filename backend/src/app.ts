@@ -253,6 +253,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     log: options.assistantLog ?? ((message) => app.log.info(message)),
     spend: options.spendMeter,
     lookupProvider: options.lookupProvider,
+    labelProvider: options.labelProvider,
     notes,
     messages,
   });

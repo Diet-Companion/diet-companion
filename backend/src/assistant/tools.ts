@@ -1,4 +1,4 @@
-import type { LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
+import type { LabelValues, LookupValues, ProductLookupProvider } from "@diet-companion/label-reader";
 import type { PlanningNotesStore } from "../planning-notes-store.js";
 import { DayClosedError, isMeal, MEALS, type Meal, type PlanTx, type StoredEntry } from "../plan-store.js";
 import type { NutrientResult } from "../totals.js";
@@ -39,6 +39,8 @@ export interface ToolContext {
   notes?: PlanningNotesStore;
   /** The patterns the server offered with this message (ADR-036/C-004): save_noticed_memory accepts only these. Absent: none. */
   noticed?: readonly NoticedCandidate[];
+  /** The values read from this message's label photo, held by the server (ADR-055/C-002). Absent: no photo. */
+  labelRead?: LabelValues;
 }
 
 const ENTRY_KEYS: readonly string[] = ["meal", "product_id", "grams", "pieces"];
@@ -489,8 +491,11 @@ function foundNumber(value: number | null | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-/** The saved values go back as a data block with no source and no link (REQ-031/AC-017, ADR-044/C-006). */
-function savedBlock(saved: Product): ToolResult {
+/**
+ * The saved values go back as a data block with no source and no link (REQ-031/AC-017, ADR-044/C-006). A product read from
+ * a label photo says so (REQ-031/AC-002); one from a lookup says found_online.
+ */
+function savedBlock(saved: Product, from: "lookup" | "label" = "lookup"): ToolResult {
   const shown: Record<string, unknown> = {
     name: saved.name,
     shop: saved.shop,
@@ -501,7 +506,8 @@ function savedBlock(saved: Product): ToolResult {
   for (const key of OPTIONAL_NUTRIENTS) {
     if (saved[key] !== undefined) shown[key] = saved[key];
   }
-  shown.found_online = true;
+  if (from === "label") shown.read_from_label_photo = true;
+  else shown.found_online = true;
   const data = JSON.stringify(shown).replaceAll("<", "&lt;");
   return { content: `<data kind="saved_product">${data}</data>`, isError: false };
 }
@@ -552,6 +558,54 @@ async function addProductFromLookup(ctx: ToolContext, input: unknown): Promise<T
   }
   try {
     return savedBlock(await ctx.tx.addProduct(product));
+  } catch (error) {
+    if (error instanceof DuplicateProductError) return refusal({ error: "product.duplicate_name_shop" });
+    throw new SaveFailedError("a save failed");
+  }
+}
+
+/**
+ * add_product_from_label (ADR-055/C-002): the tool takes a shop and an optional name and no numbers. The values are the
+ * ones read from this message's photo, held by the server. It saves nothing unless the name, the shop and calories,
+ * protein and fat were read, are plausible (R-031, an exact limit is allowed) and are not a repeat (R-003), and saves in
+ * the message's transaction with source label and no confirmation. Without a photo in the message it refuses.
+ */
+async function addProductFromLabel(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  if (!isRecord(input) || Object.keys(input).some((key) => !PRODUCT_KEYS.includes(key))) {
+    return refusal({ error: "tool.input_invalid" });
+  }
+  if (input.name !== undefined && typeof input.name !== "string") return refusal({ error: "tool.input_invalid" });
+  if (input.shop !== undefined && typeof input.shop !== "string") return refusal({ error: "tool.input_invalid" });
+  if (!ctx.labelRead) return refusal({ error: "label.no_photo" });
+  if (undoTried(ctx) || ctx.tx.changeAmbiguous) return refusal({ error: "change.one_per_message" });
+  const read = ctx.labelRead;
+  const shop = typeof input.shop === "string" ? input.shop.trim() : "";
+  if (shop === "") return refusal({ error: "product.shop_missing" });
+  const typed = typeof input.name === "string" ? input.name.trim() : "";
+  const name = typed !== "" ? typed : (read.name ?? "").trim();
+  const values: Record<(typeof NUTRIENTS)[number], number | undefined> = {
+    calories: foundNumber(read.calories),
+    protein: foundNumber(read.protein),
+    fat: foundNumber(read.fat),
+  };
+  const missing: string[] = [
+    ...(name === "" ? ["name"] : []),
+    ...NUTRIENTS.filter((key) => values[key] === undefined),
+  ];
+  const { calories, protein, fat } = values;
+  if (missing.length > 0 || calories === undefined || protein === undefined || fat === undefined) {
+    return refusal({ error: "product.values_missing", missing });
+  }
+  if (name.length > MAX_LOOKUP_NAME) return refusal({ error: "tool.input_invalid" });
+  const over = NUTRIENTS.find((key) => (values[key] ?? 0) > LIMITS[key]);
+  if (over) return refusal({ error: "product.implausible", field: over, value: values[over], limit: LIMITS[over] });
+  if (await ctx.deps.products.findSelectable(name, shop)) return refusal({ error: "product.duplicate_name_shop" });
+
+  const product: NewProduct = { name, shop, calories, protein, fat, source: "label" };
+  const brand = (read.brand ?? "").trim();
+  if (brand !== "") product.brand = brand;
+  try {
+    return savedBlock(await ctx.tx.addProduct(product), "label");
   } catch (error) {
     if (error instanceof DuplicateProductError) return refusal({ error: "product.duplicate_name_shop" });
     throw new SaveFailedError("a save failed");
@@ -1166,6 +1220,7 @@ export async function runTool(ctx: ToolContext, name: unknown, input: unknown): 
   if (name === "plan_today") return planToday(ctx, input);
   if (name === "adjust_plan") return adjustPlan(ctx, input);
   if (name === "add_product_from_lookup") return addProductFromLookup(ctx, input);
+  if (name === "add_product_from_label") return addProductFromLabel(ctx, input);
   if (name === "save_memory") return saveMemory(ctx, input);
   if (name === "save_noticed_memory") return saveNoticedMemory(ctx, input);
   if (name === "list_memories") return listMemories(ctx, input);

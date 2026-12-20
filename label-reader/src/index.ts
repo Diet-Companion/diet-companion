@@ -17,7 +17,8 @@ export interface LabelValues {
  * The photo is held in memory for the call only.
  */
 export interface LabelProvider {
-  readLabel(photo: Uint8Array, runId?: string): Promise<LabelValues>;
+  /** `deadlineMs`, when given, is the time left of the caller's deadline: the call never waits longer (ADR-055/C-001). */
+  readLabel(photo: Uint8Array, runId?: string, deadlineMs?: number): Promise<LabelValues>;
 }
 
 /**
@@ -46,6 +47,7 @@ export {
   DEFAULT_MODEL,
   LabelProviderError,
   createAnthropicLabelProvider,
+  sniffMediaType,
   type AnthropicLabelProviderOptions,
   type FetchLike,
   type LabelProviderErrorCode,
