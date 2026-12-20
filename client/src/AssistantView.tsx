@@ -23,6 +23,7 @@ export interface AssistantChatViewProps {
   state: ChatState;
   onText: (text: string) => void;
   onSend: () => void;
+  onPhoto?: (file: File) => void;
   onHistory: () => void;
   onBack: () => void;
 }
@@ -69,6 +70,34 @@ export function AssistantChatView(props: AssistantChatViewProps) {
             data-testid="assistant-input"
           />
         </div>
+        <div className="field">
+          <label htmlFor="assistant-photo">Label photo (one per message)</label>
+          <input
+            id="assistant-photo"
+            type="file"
+            accept="image/*"
+            disabled={state.pending}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) props.onPhoto?.(file);
+            }}
+            data-testid="assistant-photo-input"
+          />
+        </div>
+        {state.photo ? (
+          <p data-testid="assistant-photo-added">{`Photo added: ${state.photo.name}`}</p>
+        ) : null}
+        {state.photoRefused ? (
+          <p role="alert" data-testid="assistant-photo-refused">
+            A message holds one photo. The first photo stays.
+          </p>
+        ) : null}
+        {state.needsText ? (
+          <p role="alert" data-testid="assistant-needs-text">
+            Type the text that names the shop before sending the photo.
+          </p>
+        ) : null}
         <button type="submit" data-testid="assistant-send" disabled={state.pending}>
           Send
         </button>

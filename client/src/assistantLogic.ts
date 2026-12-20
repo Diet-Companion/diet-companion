@@ -20,6 +20,12 @@ export interface ChatState {
   error: FailureReason | null;
   /** Counts the ids given to messages added on this screen. */
   localCount: number;
+  /** The one label photo added to the message being typed (REQ-031/AC-018). Absent means none. */
+  photo?: File | null;
+  /** Set when a second photo was refused: a message holds one photo (REQ-031/AC-019). */
+  photoRefused?: boolean;
+  /** Set when a send was tried with a photo and blank text: the screen asks for text (REQ-031/AC-025). */
+  needsText?: boolean;
 }
 
 export type ChatOpened = { kind: "ok"; chat: ChatState } | { kind: "unauthorized" } | { kind: "failed" };
@@ -40,7 +46,23 @@ export async function openChat(deps: ChatDeps): Promise<ChatOpened> {
 }
 
 export function typeText(state: ChatState, text: string): ChatState {
-  return { ...state, text };
+  return { ...state, text, needsText: false };
+}
+
+/** Adds a photo to the message. A second one is refused and the first stays (REQ-031/AC-019). */
+export function addPhoto(state: ChatState, file: File): ChatState {
+  if (state.photo) return { ...state, photoRefused: true };
+  return { ...state, photo: file, photoRefused: false };
+}
+
+/**
+ * A photo with blank text is not sent: the screen asks for text and nothing is sent or saved (REQ-031/AC-025).
+ * Returns the state to show, or null when the message may go out.
+ */
+export function checkBeforeSend(state: ChatState): ChatState | null {
+  if (state.pending) return state;
+  if (isBlank(state.text)) return state.photo ? { ...state, needsText: true } : state;
+  return null;
 }
 
 function isBlank(text: string): boolean {
@@ -56,7 +78,7 @@ export function canSend(state: ChatState): boolean {
 export async function sendMessage(api: Pick<AssistantApi, "sendMessage">, state: ChatState): Promise<ChatNext> {
   if (isBlank(state.text)) return { kind: "state", state: { ...state, pending: false } };
   const sent = state.text;
-  const result = await api.sendMessage(sent);
+  const result = state.photo ? await api.sendMessage(sent, state.photo) : await api.sendMessage(sent);
   if (result.kind === "unauthorized") return { kind: "unauthorized" };
   if (result.kind === "failed") {
     // A failure adds no message and keeps the typed text.
@@ -81,6 +103,9 @@ export async function sendMessage(api: Pick<AssistantApi, "sendMessage">, state:
       pending: false,
       error: null,
       localCount: n + 2,
+      photo: null,
+      photoRefused: false,
+      needsText: false,
     },
   };
 }

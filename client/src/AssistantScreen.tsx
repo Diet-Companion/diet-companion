@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { AssistantChatView, AssistantHistoryView } from "./AssistantView";
 import {
+  addPhoto,
   canSend,
+  checkBeforeSend,
   openChat,
   openHistory,
   openHistoryItem,
@@ -41,7 +43,13 @@ export function AssistantScreen(props: AssistantScreenProps) {
   }
 
   async function send() {
-    if (phase.name !== "ready" || !canSend(phase.chat)) return;
+    if (phase.name !== "ready") return;
+    const blocked = checkBeforeSend(phase.chat);
+    if (blocked) {
+      setChat(blocked);
+      return;
+    }
+    if (!canSend(phase.chat)) return;
     const started: ChatState = { ...phase.chat, pending: true, error: null };
     setChat(started);
     const next = await sendMessage(deps.assistant, started);
@@ -90,6 +98,7 @@ export function AssistantScreen(props: AssistantScreenProps) {
         state={phase.chat}
         onText={(text) => setPhase((p) => (p.name === "ready" ? { ...p, chat: typeText(p.chat, text) } : p))}
         onSend={() => void send()}
+        onPhoto={(file) => setPhase((p) => (p.name === "ready" ? { ...p, chat: addPhoto(p.chat, file) } : p))}
         onHistory={() => void showHistory()}
         onBack={props.onBack}
       />
