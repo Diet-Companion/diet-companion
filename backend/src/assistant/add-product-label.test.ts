@@ -210,6 +210,34 @@ describe("the assistant adds a product from a label photo", () => {
   });
 });
 
+describe("a label photo that cannot be read", () => {
+  const ASK = "I could not read that photo. Please send the values or a new photo.";
+
+  // cites: REQ-031/AC-006
+  it("saves no product, shows the model a block of all values not read, and answers asking for the values or a new photo", async () => {
+    const c = await setup([addLabel(), say(ASK)], {});
+    const res = await sendPhoto(c);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ outcome: "answered", text: ASK });
+    expect(c.products.list()).toEqual([]);
+    expect(await c.products.listByState("selectable")).toEqual([]);
+    expect(JSON.stringify(c.fake.calls[0]!.request)).toContain("not read");
+    const block = resultsOf(c, 1)[0]!;
+    expect(block.is_error).toBe(true);
+    expect(block.content).toContain("product.values_missing");
+    expect(c.logs).toEqual(["assistant run_id=run-1 outcome=answered"]);
+  });
+
+  // cites: REQ-031/AC-006
+  it("saves no product when only the calories cannot be read, naming calories as missing", async () => {
+    const c = await setup([addLabel(), say(ASK)], { name: "Corn flakes", protein: 7, fat: 1 });
+    const res = await sendPhoto(c);
+    expect(res.json()).toMatchObject({ outcome: "answered", text: ASK });
+    expect(c.products.list()).toEqual([]);
+    expect(resultsOf(c, 1)[0]!.content).toContain('"missing":["calories"]');
+  });
+});
+
 describe("the photo checks of sendAssistantMessage", () => {
   // cites: IF-001@2.8.0#sendAssistantMessage
   it("refuses a photo that is not a png, jpeg, gif or webp with assistant.photo_invalid and makes no call", async () => {
