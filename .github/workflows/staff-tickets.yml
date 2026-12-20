@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  STAFF_SHA: 26bb2139cfbcf8fcde0f006ce3e655bae2459e58     # pinned staff commit (S-GEN-016)
+  STAFF_SHA: 68f2bf22b0e380e1f77faa5da5da3cacc94b0c5f     # pinned staff commit (S-GEN-016)
   STAFF_REPO: Diet-Companion/staff
   RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315     # for the run log only, as in staff-review.yml
   CLAUDE_CODE_VERSION: 2.1.329
@@ -151,8 +151,8 @@ jobs:
           if [ -s "$WORK/input/input.json" ]; then
             python staff/harness/redact_check.py --in "$WORK/input/input.json" --reason input_redaction
           fi
-      - name: Keep the comment that says what the feature waits for
-        if: steps.input.outputs.why == 'waiting'
+      - name: Keep the comment that says why the run ends before the model
+        if: steps.input.outputs.skip == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: waiting-${{ github.run_id }}-${{ github.run_attempt }}
@@ -290,7 +290,7 @@ jobs:
 
   write:
     needs: read
-    if: ${{ !cancelled() && needs.read.result != 'skipped' && !startsWith(needs.read.outputs.why, 'nothing_to_') }}
+    if: ${{ !cancelled() && needs.read.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -298,6 +298,7 @@ jobs:
       OK: ${{ needs.read.outputs.ok }}
       REASON: ${{ needs.read.outputs.reason }}
       WHY: ${{ needs.read.outputs.why }}
+      SKIPPED: ${{ needs.read.outputs.skip }}
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
     outputs:
@@ -334,14 +335,14 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
 
-      - name: Download the waiting comment
-        if: env.WHY == 'waiting'
+      - name: Download the skip comment (waiting, nothing to build, nothing to fix)
+        if: env.SKIPPED == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: waiting-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/tickets
       - name: Download the checked list and run record
-        if: env.WHY != 'waiting'
+        if: env.SKIPPED != 'true'
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -357,9 +358,9 @@ jobs:
           mkdir -p "$WORK"
           footer=(--run-id "$RUN_ID" --run-url "$RUN_URL" --model "$MODEL" --staff-sha "$STAFF_SHA")
           url=""
-          if [ "$WHY" = waiting ]; then
+          if [ "$SKIPPED" = true ]; then
             url=$(gh api -X POST "repos/$REPO/issues/$TICKET/comments" -F "body=@$WORK/waiting.md" --jq .html_url)
-            echo "posted=waiting" >> "$GITHUB_OUTPUT"
+            echo "posted=skip" >> "$GITHUB_OUTPUT"
           elif [ "$OK" = true ] && [ -s "$WORK/validated.json" ] \
             && python staff/harness/post_tickets.py list --in "$WORK/validated.json" \
                  --identities staff/governance/identities.yml --operators staff/governance/operators.yml \
@@ -380,7 +381,7 @@ jobs:
           fi
 
       - name: Re-upload the run record with the comment URL
-        if: always() && env.WHY != 'waiting'
+        if: always() && env.SKIPPED != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tickets-${{ github.run_id }}-${{ github.run_attempt }}
