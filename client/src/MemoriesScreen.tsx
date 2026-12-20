@@ -17,6 +17,8 @@ export function MemoriesScreen(props: MemoriesScreenProps) {
   const [phase, setPhase] = useState<Phase>({ name: "loading" });
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<"blank" | "too_long" | "failed" | null>(null);
+  // The memory whose delete question is shown. Leaving the page drops it, which counts as keep (REQ-032/AC-025).
+  const [confirming, setConfirming] = useState<string | null>(null);
 
   async function load() {
     setPhase({ name: "loading" });
@@ -39,6 +41,7 @@ export function MemoriesScreen(props: MemoriesScreenProps) {
 
   async function remove(memory: Memory) {
     if (phase.name !== "ready") return;
+    setConfirming(null);
     const outcome = await removeMemory(api, phase.items, memory.id);
     if (outcome.kind === "unauthorized") return onUnauthorized();
     if (outcome.kind === "failed") return setError("failed");
@@ -67,7 +70,14 @@ export function MemoriesScreen(props: MemoriesScreenProps) {
           setEditing(null);
           setError(null);
         }}
-        onDelete={(memory) => void remove(memory)}
+        confirming={confirming}
+        onDelete={(memory) => {
+          setConfirming(memory.id);
+          setEditing(null);
+          setError(null);
+        }}
+        onConfirmDelete={(memory) => void remove(memory)}
+        onKeep={() => setConfirming(null)}
         onBack={props.onBack}
       />
     );
