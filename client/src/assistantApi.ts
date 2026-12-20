@@ -11,6 +11,7 @@ export type FailureReason =
   | "assistant.unusable"
   | "assistant.save_failed"
   | "limit_reached"
+  | "assistant.photo_invalid"
   | "failed";
 
 const SEND_FAILURES: readonly string[] = [
@@ -129,6 +130,10 @@ async function sendResult(res: Response): Promise<SendResult> {
   if (res.status === 200) {
     const reply = parseReply(body);
     return reply ? { kind: "ok", reply } : { kind: "failed", reason: "failed" };
+  }
+  // The server refused a photo the app accepted (IF-001@2.8.0, ADR-054/C-002).
+  if (res.status === 400 && isRecord(body) && body.code === "assistant.photo_invalid") {
+    return { kind: "failed", reason: "assistant.photo_invalid" };
   }
   if (res.status === 502) return { kind: "failed", reason: reasonOf(body) };
   return { kind: "failed", reason: "failed" };
