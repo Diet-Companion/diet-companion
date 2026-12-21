@@ -81,7 +81,7 @@ describe("day plan entries", () => {
     expect((await add(ctx, "2026-01-15", lunchRice(rice.id, 100))).statusCode).toBe(201);
   });
 
-  // cites: REQ-013/AC-004, IF-001@1.5.0#addPlanEntry
+  // cites: REQ-013/AC-039, IF-001@1.5.0#addPlanEntry
   it("refuses D+2 and earlier days with plan.day_out_of_range", async () => {
     const ctx = setup();
     const rice = await ctx.products.add(item("Rice"));
@@ -93,7 +93,7 @@ describe("day plan entries", () => {
     }
   });
 
-  // cites: REQ-013/AC-004, IF-001@1.5.0#getDayPlan
+  // cites: IF-001@1.5.0#getDayPlan
   it("reads the plan of any day, and says it is not editable out of the window", async () => {
     const ctx = setup();
     const far = await plan(ctx, "2026-03-01");
@@ -102,7 +102,7 @@ describe("day plan entries", () => {
     expect((await plan(ctx, "2026-01-16")).json().editable).toBe(true);
   });
 
-  // cites: REQ-013/AC-002, REQ-013/AC-004, IF-001@1.5.0#addPlanEntry
+  // cites: REQ-013/AC-002, REQ-013/AC-039, IF-001@1.5.0#addPlanEntry
   it("moves the window at local midnight in winter (UTC+1)", async () => {
     // 23:30 in Rome is 22:30 UTC: today is still 2026-01-15, so 2026-01-17 is out of range.
     const before = setup(new Date("2026-01-15T22:30:00.000Z"));
@@ -115,7 +115,7 @@ describe("day plan entries", () => {
     expect((await add(after, "2026-01-15", lunchRice(rice2.id, 100))).statusCode).toBe(422);
   });
 
-  // cites: REQ-013/AC-002, REQ-013/AC-004, IF-001@1.5.0#addPlanEntry
+  // cites: REQ-013/AC-002, REQ-013/AC-039, IF-001@1.5.0#addPlanEntry
   it("moves the window at local midnight in summer (UTC+2)", async () => {
     // 23:30 in Rome is 21:30 UTC: today is still 2026-07-15.
     const before = setup(new Date("2026-07-15T21:30:00.000Z"));
@@ -234,7 +234,7 @@ describe("change and remove", () => {
     expect((await patch(ctx, "2026-01-16", "nope", { grams: 5 })).json().code).toBe("entry.not_found");
   });
 
-  // cites: REQ-013/AC-019, REQ-006/AC-027, IF-001@2.0.0#changePlanEntry
+  // cites: REQ-013/AC-032, REQ-006/AC-027, IF-001@2.0.0#changePlanEntry
   it("refuses a portion change of a whole-dish entry saved before 2.0.0 with amount_on_dish and keeps it", async () => {
     const { ctx, rice } = await withEntry();
     const { saved } = await seedWholeDish(ctx, "2026-01-16", "dinner", rice.id);
@@ -250,7 +250,7 @@ describe("change and remove", () => {
     });
   });
 
-  // cites: REQ-013/AC-018, IF-001@2.0.0#removePlanEntry
+  // cites: REQ-013/AC-031, IF-001@2.0.0#removePlanEntry
   it("removes a whole-dish entry saved before 2.0.0 and leaves the others", async () => {
     const { ctx, rice, first } = await withEntry();
     const { saved } = await seedWholeDish(ctx, "2026-01-16", "dinner", rice.id);
@@ -272,7 +272,7 @@ describe("change and remove", () => {
     expect(again.json().code).toBe("entry.not_found");
   });
 
-  // cites: IF-001@1.5.0#changePlanEntry, IF-001@1.5.0#removePlanEntry, REQ-013/AC-004
+  // cites: IF-001@1.5.0#changePlanEntry, IF-001@1.5.0#removePlanEntry
   it("refuses change and remove outside the window", async () => {
     const { ctx, first } = await withEntry();
     expect((await patch(ctx, "2026-01-18", first.id, { grams: 5 })).json().code).toBe("plan.day_out_of_range");
@@ -282,7 +282,7 @@ describe("change and remove", () => {
 });
 
 describe("closed day and session", () => {
-  // cites: REQ-013/AC-007, R-013, IF-001@1.5.0#addPlanEntry
+  // cites: REQ-013/AC-028, REQ-013/AC-036, REQ-013/AC-037, R-013, IF-001@1.5.0#addPlanEntry
   it("refuses add, change and remove on a closed day with day.closed and changes nothing", async () => {
     const ctx = setup();
     const rice = await ctx.products.add(item("Rice"));

@@ -19,7 +19,7 @@ const rice = (meal: NewStoredEntry["meal"], grams = 100): NewStoredEntry => ({
 });
 
 describe("InMemoryPlanStore (the PlanStore fake)", () => {
-  // cites: REQ-013/AC-007, ADR-019/C-002
+  // cites: REQ-013/AC-028, REQ-013/AC-036, REQ-013/AC-037, ADR-019/C-002
   it("refuses a change on a closed day before the work runs, and still reads the day", async () => {
     const store = setup();
     await store.mutate("2026-03-10", at, (tx) => tx.add(rice("lunch")));

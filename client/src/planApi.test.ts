@@ -51,7 +51,7 @@ describe("plan api", () => {
     expect(result).toEqual({ kind: "refused", error: { code: "entry.invalid", reasons: ["amount_invalid"], message: "x" } });
   });
 
-  // cites: REQ-013/AC-004, REQ-013/AC-007, IF-001@2.0.0#addPlanEntry
+  // cites: REQ-013/AC-039, REQ-013/AC-028, IF-001@2.0.0#addPlanEntry
   it("returns the out of range and closed day codes", async () => {
     const out = await fake(422, { code: "plan.day_out_of_range", message: "x" }).api.addPlanEntry("d", { meal: "lunch" });
     const closed = await fake(409, { code: "day.closed", message: "x" }).api.addPlanEntry("d", { meal: "lunch" });

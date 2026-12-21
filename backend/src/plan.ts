@@ -66,7 +66,7 @@ export function nextDay(date: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** R-013, REQ-013/AC-004: only today and the next day can be planned. */
+/** R-013, REQ-013/AC-039: only today and the next day can be planned. */
 export function isPlannable(date: string, today: string): boolean {
   return date === today || date === nextDay(today);
 }
@@ -206,7 +206,7 @@ async function changeEntryWork(
 ): Promise<StoredEntry> {
   const current = await tx.find(entryId);
   if (!current) throw new EntryMissing();
-  // An entry saved as a whole dish before IF-001@2.0.0 has no amount to change (REQ-013/AC-019, REQ-014/AC-024).
+  // An entry saved as a whole dish before IF-001@2.0.0 has no amount to change (REQ-013/AC-032, REQ-014/AC-024).
   if (current.product_id === null) throw new EntryRefused(["amount_on_dish"]);
   const amount = readAmount(body);
   if (typeof amount === "string") throw new EntryRefused([amount]);

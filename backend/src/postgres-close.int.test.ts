@@ -100,7 +100,7 @@ describe("closeDay on PostgreSQL", () => {
     expect(await count("SELECT count(*)::int AS n FROM day_ranges WHERE day = $1::date", ["2026-03-08"])).toBe(0);
   });
 
-  // cites: REQ-013/AC-007, REQ-014/AC-011
+  // cites: REQ-013/AC-028, REQ-014/AC-011
   it("refuses a plan write and a log write after the day was closed", async () => {
     const rice = await products.add({
       name: `Test product ${randomUUID()}`,

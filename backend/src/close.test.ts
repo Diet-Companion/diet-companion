@@ -152,7 +152,7 @@ describe("writes on a closed day", () => {
     expect((await ctx.plans.read(TODAY, "log")).entries).toHaveLength(1);
   });
 
-  // cites: REQ-013/AC-007
+  // cites: REQ-013/AC-028, REQ-013/AC-036
   it("does not change the plan of a day closed through closeDay", async () => {
     const ctx = setup();
     await range(ctx, "calories", 1800, 2200, "2026-01-10");
