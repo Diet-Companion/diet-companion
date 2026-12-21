@@ -46,6 +46,12 @@ describe("memory page logic", () => {
     expect(checkEdit("tuna at most once a week")).toBe("ok");
   });
 
+  // cites: REQ-032/AC-026, AC-027, R-036
+  it("counts code points: 500 emoji are accepted, 501 are refused", () => {
+    expect(checkEdit("\u{1F600}".repeat(500))).toBe("ok");
+    expect(checkEdit("\u{1F600}".repeat(501))).toBe("too_long");
+  });
+
   // cites: REQ-032/AC-011
   it("does not send a text over 500 characters to the server", async () => {
     const { api, calls } = fakeApi();

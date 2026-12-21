@@ -18,6 +18,7 @@ export type ListMemoriesResult =
 export type EditMemoryResult =
   | { kind: "ok"; memory: Memory }
   | { kind: "not_found" }
+  | { kind: "too_long" }
   | { kind: "unauthorized" }
   | { kind: "failed" };
 
@@ -77,6 +78,11 @@ export function createMemoriesApi(fetchFn: FetchLike, newRunId: () => string): M
         });
         if (res.status === 401) return { kind: "unauthorized" };
         if (res.status === 404) return { kind: "not_found" };
+        if (res.status === 400) {
+          const body = await readBody(res);
+          if (isRecord(body) && body["code"] === "memory.too_long") return { kind: "too_long" };
+          return { kind: "failed" };
+        }
         const memory = res.status === 200 ? parseMemory(await readBody(res)) : null;
         return memory ? { kind: "ok", memory } : { kind: "failed" };
       } catch {

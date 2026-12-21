@@ -41,6 +41,11 @@ export type UndoRecord =
 /** The largest text of one memory: a starting value, as no source states it yet (ADR-036, A-129). */
 export const MAX_MEMORY_TEXT = 500;
 
+/** The length of a memory text in Unicode code points, as IF-001@2.9.0 counts it (R-036, A-173). */
+export function memoryTextLength(text: string): number {
+  return Array.from(text).length;
+}
+
 /** The most memories the assistant keeps (REQ-032 scope, ADR-036/C-002). */
 export const MEMORY_LIMIT = 100;
 
