@@ -140,7 +140,7 @@ describe("planning notes", () => {
 });
 
 describe("the Suggest tomorrow request", () => {
-  // cites: REQ-024/AC-005, ADR-030/C-015, IF-001@2.2.0#suggestTomorrow
+  // cites: REQ-024/AC-005, ADR-042/C-015, IF-001@2.2.0#suggestTomorrow
   it("sends the planning notes unchanged", async () => {
     const text = "this fruit doesn't agree with me";
     expect((await saveNotes(text)).statusCode).toBe(200);
@@ -150,7 +150,7 @@ describe("the Suggest tomorrow request", () => {
     expect(recordedPayload().notes).toBe(text);
   });
 
-  // cites: REQ-024/AC-022, ADR-030/C-015, IF-001@2.2.0#suggestTomorrow
+  // cites: REQ-024/AC-022, ADR-042/C-015, IF-001@2.2.0#suggestTomorrow
   it("sends no notes when the notes are empty and tomorrow's plan shows the proposal", async () => {
     const productId = await scriptProposal();
     const res = await suggest();
@@ -159,7 +159,7 @@ describe("the Suggest tomorrow request", () => {
     await expectProposalShown(TOMORROW, productId);
   });
 
-  // cites: REQ-024/AC-006, R-028, ADR-030/C-015, IF-001@2.2.0#suggestTomorrow, IF-001@2.2.0#markShoppingEntry
+  // cites: REQ-024/AC-006, R-028, ADR-042/C-015, IF-001@2.2.0#suggestTomorrow, IF-001@2.2.0#markShoppingEntry
   it("lists the bought entry A and neither the cancelled B nor the unmarked C", async () => {
     const a = await createProduct();
     const b = await createProduct();
@@ -174,7 +174,7 @@ describe("the Suggest tomorrow request", () => {
     expect(bought).toEqual([a]);
   });
 
-  // cites: REQ-024/AC-010, R-030, ADR-030/C-015, IF-001@2.2.0#suggestTomorrow, IF-001@2.2.0#getShoppingPlan
+  // cites: REQ-024/AC-010, R-030, ADR-042/C-015, IF-001@2.2.0#suggestTomorrow, IF-001@2.2.0#getShoppingPlan
   it("lists nothing bought when the shopping plan has ended, and says nothing bought was used", async () => {
     const a = await createProduct();
     const entries = await startPlanWith([a]);
@@ -214,7 +214,7 @@ describe("the Suggest tomorrow request", () => {
     await expectProposalShown(TOMORROW, productId);
   });
 
-  // cites: REQ-024/AC-016, ADR-030/C-015, IF-001@2.2.0#suggestTomorrow
+  // cites: REQ-024/AC-016, ADR-042/C-015, IF-001@2.2.0#suggestTomorrow
   it("holds the log of the last 7 days and not the entries of the eighth day", async () => {
     const oats = await createProduct("test oat flakes");
     const soup = await createProduct("test lentil soup");
