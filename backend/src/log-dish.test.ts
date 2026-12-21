@@ -87,7 +87,7 @@ describe.each(["plan", "log"] as const)("dish pick into the %s", (kind) => {
     ]);
   });
 
-  // cites: REQ-006/AC-019, REQ-006/AC-020, REQ-013/AC-015, REQ-014/AC-020
+  // cites: REQ-006/AC-019, REQ-006/AC-020, REQ-013/AC-035, REQ-014/AC-020
   it("adds the lines after the entries the meal already has and leaves them as they are", async () => {
     const ctx = setup();
     const { white, egg, dish } = await omelette(ctx);
@@ -242,7 +242,7 @@ describe.each(["plan", "log"] as const)("dish pick into the %s", (kind) => {
     expect(await rows(ctx, kind, date)).toHaveLength(0);
   });
 
-  // cites: REQ-013/AC-014, REQ-014/AC-019, R-013, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
+  // cites: REQ-013/AC-030, REQ-014/AC-019, R-013, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#addLogDishProducts
   it("refuses a closed day with day.closed and saves nothing, even for an unknown dish", async () => {
     const ctx = setup();
     const { dish } = await omelette(ctx);

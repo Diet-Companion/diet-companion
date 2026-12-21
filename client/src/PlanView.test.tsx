@@ -39,7 +39,7 @@ function render(s: PlanState): string {
 }
 
 describe("plan view", () => {
-  // cites: REQ-013/AC-001, REQ-013/AC-002
+  // cites: REQ-013/AC-002
   it("shows today and the next day, each with the five meals and their stable ids", () => {
     const html = render(state([day("2026-03-10"), day("2026-03-11")]));
     expect(html).toContain('data-testid="plan-screen"');
@@ -54,7 +54,7 @@ describe("plan view", () => {
     expect(html.match(/data-testid="plan-day-date"/g)?.length).toBe(2);
   });
 
-  // cites: REQ-013/AC-001
+  // cites: REQ-013/AC-017
   it("shows a dish entry whole and a product entry with its grams, with the row ids", () => {
     const entries = [
       entry("e1", "breakfast", null, subject("omelette"), null),
@@ -80,7 +80,7 @@ describe("plan view", () => {
     expect(html).toContain("Old stew (replaced)");
   });
 
-  // cites: REQ-013/AC-007, REQ-013/AC-008, A-001
+  // cites: REQ-013/AC-008, A-001
   it("shows the error code in data-code and the reasons in data-reasons", () => {
     const error = { code: "entry.invalid", reasons: ["piece_without_weight"], text: "No piece weight." };
     const html = render(state([day("2026-03-10"), day("2026-03-11")], { error }));
@@ -97,7 +97,6 @@ describe("plan view", () => {
     expect(html).toContain('value="150.5"');
   });
 
-  // cites: REQ-013/AC-007
   it("still offers the forms on a closed day, so the server decides", () => {
     const html = render(state([day("2026-03-10", [], true), day("2026-03-11")]));
     expect(html).toContain("This day is closed.");

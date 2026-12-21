@@ -75,7 +75,7 @@ describe("editDish on PostgreSQL", () => {
     expect(created.rows[0].created_at).toEqual(LATER);
   });
 
-  // cites: REQ-006/AC-010, R-008
+  // cites: REQ-006/AC-024, REQ-006/AC-025, R-008
   it("lists only the new dish as selectable and still reads the old one by id", async () => {
     const { white, dish } = await seed();
     const out = await dishes.edit(dish.dish.id, { lines: [grams(white.id, 7)] }, LATER);

@@ -129,7 +129,7 @@ describe("PostgresPlanStore", () => {
     expect((await plan.read("2026-05-02")).entries).toEqual([]);
   });
 
-  // cites: REQ-013/AC-007, ADR-019/C-002
+  // cites: REQ-013/AC-028, REQ-013/AC-036, REQ-013/AC-037, ADR-019/C-002
   it("refuses every change of a seeded closed day and still reads it", async () => {
     const product = await newProduct();
     const added = await plan.mutate("2026-05-03", at, (tx) => tx.add(productEntry(product.id)));
@@ -148,7 +148,7 @@ describe("PostgresPlanStore", () => {
     expect(read.entries).toEqual([added]);
   });
 
-  // cites: REQ-013/AC-007, ADR-019/C-002
+  // cites: ADR-019/C-002
   it("holds the day row lock until the first change ends", async () => {
     const product = await newProduct();
     let release: () => void = () => undefined;
@@ -174,7 +174,7 @@ describe("PostgresPlanStore", () => {
     expect((await plan.read("2026-05-04")).entries).toHaveLength(2);
   });
 
-  // cites: REQ-013/AC-001, ADR-017/C-003, ADR-014
+  // cites: REQ-013/AC-017, ADR-017/C-003, ADR-014
   it("keeps the exact ids of a replaced product and a deleted dish, and still changes the amount", async () => {
     const product = await newProduct(50);
     const dish = await newDish(product.id);

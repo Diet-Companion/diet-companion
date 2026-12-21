@@ -91,7 +91,7 @@ describe("editDish", () => {
     expect((await read(app, dish.id)).json().name).toBe("omelette");
   });
 
-  // cites: REQ-006/AC-010, R-008
+  // cites: REQ-006/AC-024, REQ-006/AC-025, R-008
   it("keeps the old id readable for a past reference and lists only the new dish for the next plan", async () => {
     const { app, white, egg, dish } = await omelette();
     const res = await patch(app, dish.id, { lines: [{ product_id: white.id, grams: 120 }] });

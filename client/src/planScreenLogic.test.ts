@@ -143,7 +143,7 @@ afterEach(() => {
 });
 
 describe("plan screen controller", () => {
-  // cites: ADR-016/C-003, REQ-013/AC-004
+  // cites: ADR-016/C-003
   it("reads as_of first, never the device clock, and shows only today and the next day", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2031-07-01T12:00:00Z"));
@@ -189,7 +189,7 @@ describe("plan screen controller", () => {
     expect(state.error).toBeNull();
   });
 
-  // cites: REQ-013/AC-004
+  // cites: REQ-013/AC-039
   it("shows the server refusal for a day out of range and saves nothing", async () => {
     const { deps, server } = fake();
     let state = await opened(deps);
@@ -225,7 +225,7 @@ describe("plan screen controller", () => {
     expect(entriesOf(state, "2026-03-10", "lunch")).toHaveLength(0);
   });
 
-  // cites: REQ-013/AC-007, R-013
+  // cites: REQ-013/AC-028, R-013
   it("shows the refusal for a closed day and keeps the form", async () => {
     const { deps, server } = fake({ closed: ["2026-03-10"] });
     let state = await opened(deps);

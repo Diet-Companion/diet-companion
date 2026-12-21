@@ -34,7 +34,7 @@ describe("plan logic", () => {
     expect(entryInput("lunch", EMPTY_FORM)).toEqual({ meal: "lunch" });
   });
 
-  // cites: REQ-013/AC-004, REQ-013/AC-006, REQ-013/AC-007, REQ-013/AC-008
+  // cites: REQ-013/AC-039, REQ-013/AC-006, REQ-013/AC-028, REQ-013/AC-008
   it("words each server refusal and keeps the screen on it", () => {
     const refused = (code: string, reasons: string[]) => ({ code, reasons, message: null });
     expect(errorText(refused("plan.day_out_of_range", []))).toContain("Only today and the next day");
