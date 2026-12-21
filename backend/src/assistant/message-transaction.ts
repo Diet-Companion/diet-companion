@@ -329,15 +329,28 @@ export class MessageTransaction {
    * Saves a stated memory in the message's transaction and records its inverse, a created memory that an undo deletes
    * (ADR-036/C-003). It touches no entry, so a closed day never stops it.
    */
-  async saveMemory(text: string, origin: StoredMemory["origin"] = "stated"): Promise<StoredMemory> {
+  async saveMemory(
+    text: string,
+    origin: StoredMemory["origin"] = "stated",
+    patternKey?: string,
+  ): Promise<StoredMemory> {
     const handle = await this.open();
     // The count is read under the memory lock, in this transaction, so two messages cannot pass the limit (ADR-036/C-002).
     await handle.lockMemories();
     if ((await handle.listMemories()).length >= MEMORY_LIMIT) throw new MemoryLimitError();
-    const saved = await handle.saveMemory(text, this.at, origin);
+    const saved = await handle.saveMemory(text, this.at, origin, patternKey);
     this.savedMemories.push(saved);
     this.undoRecords.push({ kind: "memory_created", memory_id: saved.id });
     return saved;
+  }
+
+  /**
+   * The pattern keys the Owner dismissed, as this message sees them: through the open transaction when the message
+   * already wrote, else as committed (ADR-056/C-003). It opens no transaction.
+   */
+  async dismissedPatterns(): Promise<string[]> {
+    if (this.session !== undefined) return (await this.open()).listDismissedPatterns();
+    return this.store.listDismissedPatterns();
   }
 
   /** True once this message saved, replaced or forgot a memory: the message's one memory change is taken (R-038). */
@@ -515,11 +528,18 @@ export class MessageTransaction {
     }
     const handle = await this.open();
     const found = (await handle.listMemories()).find((memory) => memory.id === id);
-    if (!found || !(await handle.deleteMemory(id))) return undefined;
+    // 'Forget that' records the pattern key of a noticed memory as dismissed in this transaction (ADR-056/C-002, R-037).
+    if (!found || !(await handle.deleteMemoryDismissing(id, this.at))) return undefined;
     this.forgotten.push(found);
     this.undoRecords.push({
       kind: "memory_forgotten",
-      memory: { id: found.id, text: found.text, origin: found.origin, created_at: found.created_at.toISOString() },
+      memory: {
+        id: found.id,
+        text: found.text,
+        origin: found.origin,
+        created_at: found.created_at.toISOString(),
+        ...(found.pattern_key ? { pattern_key: found.pattern_key } : {}),
+      },
     });
     return found;
   }

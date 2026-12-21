@@ -78,7 +78,7 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: MemoryRouteDeps
   // deleteMemory (REQ-032/AC-012).
   app.delete<{ Params: { id: string } }>("/assistant/memories/:id", async (request, reply) => {
     if (!(await ownerOnly(deps, request))) return unauthorized(request, reply);
-    if (!(await deps.messages.removeMemory(request.params.id))) return notFound(request, reply);
+    if (!(await deps.messages.removeMemory(request.params.id, clock()))) return notFound(request, reply);
     return reply.code(204).send();
   });
 }

@@ -40,6 +40,9 @@ export class InMemoryMessageStore implements MessageStore {
   /** The memories. Replaced, never edited in place. */
   private memories: readonly StoredMemory[] = [];
 
+  /** The dismissed pattern keys (the dismissed_patterns table). Replaced, never edited in place. */
+  private dismissed: ReadonlySet<string> = new Set();
+
   constructor(
     private readonly plans: PlanStore,
     private readonly products?: InMemoryProductStore,
@@ -58,16 +61,33 @@ export class InMemoryMessageStore implements MessageStore {
     return changed;
   }
 
-  async removeMemory(id: string): Promise<boolean> {
+  async removeMemory(id: string, _at?: Date): Promise<boolean> {
     const found = this.memories.find((item) => item.id === id);
     if (!found) return false;
     this.memories = this.memories.filter((item) => item !== found);
+    // The memory page: a noticed memory with a pattern key records it as dismissed (ADR-056/C-002).
+    if (found.pattern_key) this.dismissed = new Set([...this.dismissed, found.pattern_key]);
     return true;
   }
 
+  async listDismissedPatterns(): Promise<string[]> {
+    return [...this.dismissed];
+  }
+
   /** Puts a memory in the store as an earlier conversation would have left it. For tests and seeding only. */
-  seedMemory(text: string, at: Date, origin: StoredMemory["origin"] = "stated"): StoredMemory {
-    const memory: StoredMemory = { id: this.newId(), text, origin, created_at: at };
+  seedMemory(
+    text: string,
+    at: Date,
+    origin: StoredMemory["origin"] = "stated",
+    patternKey?: string,
+  ): StoredMemory {
+    const memory: StoredMemory = {
+      id: this.newId(),
+      text,
+      origin,
+      created_at: at,
+      ...(patternKey === undefined ? {} : { pattern_key: patternKey }),
+    };
     this.memories = [...this.memories, memory];
     return memory;
   }
@@ -156,8 +176,14 @@ export class InMemoryMessageStore implements MessageStore {
         });
         return true;
       },
-      saveMemory: async (text, savedAt, origin = "stated") => {
-        const memory: StoredMemory = { id: this.newId(), text, origin, created_at: savedAt };
+      saveMemory: async (text, savedAt, origin = "stated", patternKey) => {
+        const memory: StoredMemory = {
+          id: this.newId(),
+          text,
+          origin,
+          created_at: savedAt,
+          ...(patternKey === undefined ? {} : { pattern_key: patternKey }),
+        };
         this.memories = [...this.memories, memory];
         undo.push(() => {
           this.memories = this.memories.filter((item) => item !== memory);
@@ -176,6 +202,19 @@ export class InMemoryMessageStore implements MessageStore {
         });
         return true;
       },
+      deleteMemoryDismissing: async (id) => {
+        const found = this.memories.find((item) => item.id === id);
+        if (!found) return false;
+        const before = this.dismissed;
+        this.memories = this.memories.filter((item) => item !== found);
+        if (found.pattern_key) this.dismissed = new Set([...before, found.pattern_key]);
+        undo.push(() => {
+          this.memories = [...this.memories, found];
+          this.dismissed = before;
+        });
+        return true;
+      },
+      listDismissedPatterns: async () => [...this.dismissed],
       restoreMemory: async (memory) => {
         this.memories = [...this.memories, memory].sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
         undo.push(() => {

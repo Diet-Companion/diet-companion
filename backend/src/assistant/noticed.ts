@@ -35,12 +35,13 @@ function shiftDay(date: string, days: number): string {
  * The patterns of the journal that show on at least NOTICE_MIN_DAYS distinct calendar dates within the look-back window
  * (ADR-036/C-004, REQ-032/AC-003, AC-004). The one kind so far is a meal left out on the same weekday: a day counts when it
  * has at least one log entry and none in that meal. Today is not counted, as it is not over. A pattern that a memory
- * already states (same text, letter case ignored) is left out. Counting is the server's, never the model's.
+ * already states (same text, letter case ignored) or whose id is in `dismissed` is left out. Counting is the server's, never the model's.
  */
 export async function noticedCandidates(
   plans: PlanStore,
   memories: readonly StoredMemory[],
   today: string,
+  dismissed: readonly string[] = [],
 ): Promise<NoticedCandidate[]> {
   // counts[weekday][meal] = distinct dates without that meal
   const counts = new Map<string, number>();
@@ -57,6 +58,7 @@ export async function noticedCandidates(
     }
   }
   const known = new Set(memories.map((memory) => memory.text.trim().toLowerCase()));
+  const gone = new Set(dismissed);
   const found: NoticedCandidate[] = [];
   for (let weekday = 0; weekday < 7; weekday += 1) {
     for (const meal of MEALS) {
@@ -64,7 +66,10 @@ export async function noticedCandidates(
       const name = WEEKDAY_NAMES[weekday] ?? "";
       const text = `${MEAL_NAMES[meal]} is usually skipped on ${name}s`;
       if (known.has(text.toLowerCase())) continue;
-      found.push({ id: `meal_skipped:${meal}:${name.toLowerCase()}`, text });
+      const id = `meal_skipped:${meal}:${name.toLowerCase()}`;
+      // A pattern the Owner deleted is never offered again, whichever days show it (R-037, ADR-056/C-003).
+      if (gone.has(id)) continue;
+      found.push({ id, text });
     }
   }
   return found;
