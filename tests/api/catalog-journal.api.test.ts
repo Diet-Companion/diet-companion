@@ -1,6 +1,6 @@
 // API tests for catalog criteria seen through the day plan and the meal log (S-QA-004):
-// REQ-005/AC-002 and REQ-005/AC-006 with IF-001@1.7.0. The REQ-006/AC-004 to AC-006 cases were removed when
-// those ACs were retired (#224, #226).
+// REQ-005/AC-002 and REQ-005/AC-006 with IF-001@1.7.0. The REQ-006 cases for criteria that were retired were
+// removed (#224, #226).
 // Each test creates its own data through the API. The clock seam makes day D past.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

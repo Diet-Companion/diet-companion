@@ -1,5 +1,5 @@
 // API tests for dish prefill in the day plan (S-QA-004): REQ-006/AC-019, AC-022, AC-023, AC-025 and
-// REQ-013/AC-009, AC-010, AC-011, AC-013, AC-014, AC-015, AC-016 with IF-001@2.0.0.
+// REQ-013/AC-009, AC-010, AC-011, AC-013, AC-016, AC-030, AC-035 with IF-001@2.0.0.
 // Each test creates its own data through the API and works on its own pair of days: the clock seam moves to a new
 // date per test, so one test's entries or closed day never touch another's. Nothing is written to the store directly.
 import { randomUUID } from "node:crypto";
@@ -102,7 +102,7 @@ describe("dish prefill in the day plan", () => {
     expect(entries[1].dish).toBe(null);
   });
 
-  // cites: REQ-013/AC-015, IF-001@2.0.0#addPlanEntry, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#getDayPlan
+  // cites: REQ-013/AC-035, IF-001@2.0.0#addPlanEntry, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#getDayPlan
   it("adds the dish products after the entries the meal already has and leaves the oatmeal entry unchanged", async () => {
     const { tomorrow } = freshDays();
     const { dish, eggWhite, egg } = await createOmelette();
@@ -217,7 +217,7 @@ describe("dish prefill in the day plan", () => {
     expect(entryFor(entries, egg.id)).toMatchObject({ grams: null, pieces: 2 });
   });
 
-  // cites: REQ-013/AC-014, IF-001@2.0.0#addPlanEntry, IF-001@2.0.0#closeDay, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#getDayPlan
+  // cites: REQ-013/AC-030, IF-001@2.0.0#addPlanEntry, IF-001@2.0.0#closeDay, IF-001@2.0.0#addPlanDishProducts, IF-001@2.0.0#getDayPlan
   it("refuses a pick for a closed day with day.closed and leaves the plan of that day unchanged", async () => {
     const { today } = freshDays();
     const { dish } = await createOmelette();

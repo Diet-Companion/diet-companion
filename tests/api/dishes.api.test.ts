@@ -159,7 +159,7 @@ describe("dish API", () => {
     expect(body.dish).toMatchObject({ selectable: true, replaced_by: null });
   });
 
-  // cites: REQ-006/AC-009, REQ-006/AC-010, R-008, IF-001@1.3.0#getDish
+  // cites: REQ-006/AC-009, R-008, IF-001@1.3.0#getDish
   it("keeps the old dish readable, unchanged, unselectable and pointing to the new one", async () => {
     const p = await createProduct();
     const d = await createDish(unique("old"), [{ product_id: p.id, grams: 100 }]);
@@ -173,7 +173,7 @@ describe("dish API", () => {
     expect(old.lines[0].product.id).toBe(p.id);
   });
 
-  // cites: REQ-006/AC-010, R-008, IF-001@1.3.0#listDishes
+  // cites: R-008, IF-001@1.3.0#listDishes
   it("lists the new dish and not the replaced one", async () => {
     const p = await createProduct();
     const d = await createDish(unique("listed"), [{ product_id: p.id, grams: 100 }]);
