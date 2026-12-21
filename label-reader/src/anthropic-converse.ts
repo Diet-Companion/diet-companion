@@ -44,7 +44,7 @@ export interface ConversationProvider {
 }
 
 export interface AnthropicConversationOptions {
-  /** The provider key. Comes from hosting secret configuration; never logged (ADR-005/C-001). */
+  /** The provider key. Comes from hosting secret configuration; never logged (ADR-040/C-001). */
   apiKey: string;
   /** Default DEFAULT_MODEL, a model outside the ZDR-excluded Covered Models (ADR-044/C-009). */
   model?: string;

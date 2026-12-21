@@ -39,7 +39,7 @@ function parsed(call: Call) {
   };
 }
 
-// cites: REQ-024/AC-005, ADR-030/C-017
+// cites: REQ-024/AC-005, ADR-042/C-017
 it("forwards the instruction and the notes payload verbatim and no other user content (REQ-024/AC-005)", async () => {
   const { fetchFn, calls } = fakeFetch(reply("{}"));
   const completer = createAnthropicCompleter({ apiKey: TEST_KEY, baseUrl: BASE_URL, fetchFn });

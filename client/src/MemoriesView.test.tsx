@@ -56,7 +56,6 @@ describe("memory page view", () => {
     expect(out).toContain("at most 500 characters");
   });
 
-  // cites: REQ-032/AC-012
   it("shows an empty page when no memory is left", () => {
     expect(html({ items: [] })).toContain('data-testid="memories-empty"');
   });

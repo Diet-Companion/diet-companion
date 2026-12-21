@@ -49,7 +49,7 @@ export function memoryTextLength(text: string): number {
 /** The most memories the assistant keeps (REQ-032 scope, ADR-036/C-002). */
 export const MEMORY_LIMIT = 100;
 
-/** One memory as stored (ADR-036/C-001, IF-001@2.6.0 Memory). */
+/** One memory as stored (ADR-051/C-001, IF-001@2.6.0 Memory). */
 export interface StoredMemory {
   id: string;
   text: string;

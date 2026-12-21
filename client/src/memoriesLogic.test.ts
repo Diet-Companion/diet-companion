@@ -75,14 +75,13 @@ describe("memory page logic", () => {
     expect(await saveEdit(api, [A, B], "a", "x")).toEqual({ kind: "gone", items: [B] });
   });
 
-  // cites: REQ-032/AC-012
+  // cites: REQ-032/AC-024
   it("removes a deleted memory from the list", async () => {
     const { api, calls } = fakeApi();
     expect(await removeMemory(api, [A, B, C], "b")).toEqual({ kind: "removed", items: [A, C] });
     expect(calls).toEqual(["delete b"]);
   });
 
-  // cites: REQ-032/AC-012
   it("keeps the list when a delete fails", async () => {
     const { api } = fakeApi({ deleteMemory: async () => ({ kind: "failed" }) });
     expect(await removeMemory(api, [A], "a")).toEqual({ kind: "failed" });

@@ -41,7 +41,7 @@ describe("memories api", () => {
     expect(await fake(404, { code: "memory.not_found" }).api.editMemory("x", "y")).toEqual({ kind: "not_found" });
   });
 
-  // cites: IF-001@2.6.0#deleteMemory, REQ-032/AC-012
+  // cites: IF-001@2.6.0#deleteMemory
   it("deletes by id and accepts 204", async () => {
     const { api, calls } = fake(204);
     expect(await api.deleteMemory("m-1")).toEqual({ kind: "ok" });
