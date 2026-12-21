@@ -13,7 +13,7 @@ export class PostgresConversationStore implements ConversationStore {
 
   async turnsOf(day: string): Promise<StoredTurn[]> {
     const found = await this.pool.query<StoredTurn>(
-      `SELECT m.id, m.sequence, m.role, m.content AS text, m.outcome, m.screen_ref, m.created_at, m.photo_read
+      `SELECT m.id, m.sequence, m.role, m.content AS text, m.outcome, m.screen_ref, m.created_at, m.photo_read, m.memory_refusal
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE c.day = $1::date ORDER BY m.sequence`,
       [day],
@@ -75,7 +75,14 @@ export class PostgresConversationStore implements ConversationStore {
   async append(
     day: string,
     owner: { text: string; at: Date; id?: string | undefined; photo_read?: string | undefined },
-    reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
+    reply: {
+      text: string;
+      outcome: string;
+      screen_ref: string | null;
+      at: Date;
+      id?: string | undefined;
+      memory_refusal?: string | null | undefined;
+    },
   ): Promise<{ replyNumber: number }> {
     const client = await this.pool.connect();
     try {
@@ -91,8 +98,8 @@ export class PostgresConversationStore implements ConversationStore {
         [conversationId],
       );
       const next = last.rows[0]!.n + 1;
-      const insert = `INSERT INTO messages (id, conversation_id, sequence, role, content, outcome, screen_ref, created_at, photo_read)
-         VALUES ($1::text, $2::text, $3::integer, $4::text, $5::text, $6::text, $7::text, $8::timestamptz, $9::text)`;
+      const insert = `INSERT INTO messages (id, conversation_id, sequence, role, content, outcome, screen_ref, created_at, photo_read, memory_refusal)
+         VALUES ($1::text, $2::text, $3::integer, $4::text, $5::text, $6::text, $7::text, $8::timestamptz, $9::text, $10::text)`;
       await client.query(insert, [
         owner.id ?? this.newId(),
         conversationId,
@@ -103,6 +110,7 @@ export class PostgresConversationStore implements ConversationStore {
         null,
         owner.at,
         owner.photo_read ?? null,
+        null,
       ]);
       await client.query(insert, [
         reply.id ?? this.newId(),
@@ -114,6 +122,7 @@ export class PostgresConversationStore implements ConversationStore {
         reply.screen_ref,
         reply.at,
         null,
+        reply.memory_refusal ?? null,
       ]);
       const replies = await client.query<{ n: number }>(
         "SELECT count(*)::integer AS n FROM messages WHERE conversation_id = $1::text AND role = 'assistant'",

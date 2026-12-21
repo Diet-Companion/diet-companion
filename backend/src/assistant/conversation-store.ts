@@ -12,6 +12,18 @@ export interface StoredTurn {
    * Null or absent on every other turn.
    */
   photo_read?: string | null;
+  /** Set on a reply that refused a second memory change in one message (ADR-058/C-003). Null or absent otherwise. */
+  memory_refusal?: string | null;
+}
+
+/** The reply a store appends: its text, outcome codes and, when it refused a memory change, the refusal code. */
+export interface AppendedReply {
+  text: string;
+  outcome: string;
+  screen_ref: string | null;
+  at: Date;
+  id?: string | undefined;
+  memory_refusal?: string | null | undefined;
 }
 
 /**
@@ -42,7 +54,7 @@ export interface ConversationStore {
   append(
     day: string,
     owner: { text: string; at: Date; id?: string | undefined; photo_read?: string | undefined },
-    reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
+    reply: AppendedReply,
   ): Promise<{ replyNumber: number }>;
 }
 
@@ -97,7 +109,7 @@ export class InMemoryConversationStore implements ConversationStore {
   async append(
     day: string,
     owner: { text: string; at: Date; id?: string | undefined; photo_read?: string | undefined },
-    reply: { text: string; outcome: string; screen_ref: string | null; at: Date; id?: string | undefined },
+    reply: AppendedReply,
   ): Promise<{ replyNumber: number }> {
     const turns = this.days.get(day) ?? [];
     const next: StoredTurn[] = [
@@ -120,6 +132,7 @@ export class InMemoryConversationStore implements ConversationStore {
         outcome: reply.outcome,
         screen_ref: reply.screen_ref,
         created_at: reply.at,
+        ...(reply.memory_refusal == null ? {} : { memory_refusal: reply.memory_refusal }),
       },
     ];
     this.days.set(day, next);
