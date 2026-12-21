@@ -108,7 +108,7 @@ function recordedPayload(fake: FakeCompleter): SuggestionPayload {
 
 // The sentinel and key-path test of 3b moved to suggestion.test.ts, where it goes through suggestTomorrow (ticket #306).
 describe("suggestion request content", () => {
-  // cites: ADR-030/C-017
+  // cites: ADR-042/C-017
   it("sends the stored fixed instruction", async () => {
     const w = world();
     await requestSuggestion(w.deps, { runId: RUN_ID });
@@ -175,7 +175,7 @@ describe("suggestion request content", () => {
     expect(payload.meals_to_fill).toEqual(["breakfast", "brunch", "lunch", "afternoon_snack", "dinner"]);
   });
 
-  // cites: ADR-030/C-015
+  // cites: ADR-042/C-015
   it("lists as meals to fill only the meals of tomorrow with no entries", async () => {
     const w = world();
     const rice = await w.products.add(product("test rice"));
@@ -186,7 +186,7 @@ describe("suggestion request content", () => {
     expect(recordedPayload(w.fake).meals_to_fill).toEqual(["breakfast", "brunch", "afternoon_snack", "dinner"]);
   });
 
-  // cites: ADR-030/C-016
+  // cites: ADR-042/C-016
   it("sends nothing and gives suggestion.unavailable when the payload fails the schema", async () => {
     const w = world();
     await w.products.add(product("test broken product", { calories: Number.NaN }));
@@ -196,7 +196,7 @@ describe("suggestion request content", () => {
     expect(w.logs).toEqual([`suggestion run ${RUN_ID}: payload.invalid`]);
   });
 
-  // cites: ADR-030/C-016
+  // cites: ADR-042/C-016
   it("refuses a key outside the allow-list at any level", () => {
     const valid: SuggestionPayload = {
       tomorrow_weekday: "sunday",
@@ -231,20 +231,20 @@ describe("suggestion request content", () => {
     ["provider.config", "suggestion.unavailable"],
   ] as const;
 
-  // cites: ADR-030/C-013
+  // cites: ADR-042/C-013
   it.each(OUTCOMES)("maps %s to %s", async (code, expected) => {
     const w = world(createFakeCompleter([{ code }]));
     expect(await requestSuggestion(w.deps, { runId: RUN_ID })).toEqual({ ok: false, code: expected });
     expect(w.fake.calls).toHaveLength(1);
   });
 
-  // cites: ADR-030/C-013
+  // cites: ADR-042/C-013
   it("returns the reply text unread", async () => {
     const w = world(createFakeCompleter([{ text: "{\"meals\":[]}" }]));
     expect(await requestSuggestion(w.deps, { runId: RUN_ID })).toEqual({ ok: true, text: "{\"meals\":[]}" });
   });
 
-  // cites: ADR-030/C-013
+  // cites: ADR-042/C-013
   it("gives suggestion.unavailable and sends nothing without a completer", async () => {
     const w = world();
     const reply = await requestSuggestion({ ...w.deps, completer: undefined }, { runId: RUN_ID });
@@ -252,7 +252,7 @@ describe("suggestion request content", () => {
     expect(w.fake.calls).toHaveLength(0);
   });
 
-  // cites: ADR-030/C-013, A-079
+  // cites: ADR-042/C-013, A-079
   it("passes the time left of 60 seconds from the start of the request", async () => {
     const fresh = world();
     await requestSuggestion(fresh.deps, { runId: RUN_ID });

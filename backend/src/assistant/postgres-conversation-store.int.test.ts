@@ -43,7 +43,7 @@ const addSpend =
   "INSERT INTO model_spend (id, recorded_at, cost_micro_usd, model, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens) VALUES ('s-1', now(), -1, 'test-model', 1, 1, 0, 0)";
 
 describe("migration 012: assistant tables", () => {
-  // cites: ADR-043/C-001, ADR-034/C-012, ADR-035/C-023, ADR-036/C-001
+  // cites: ADR-043/C-001, ADR-034/C-012, ADR-035/C-023, ADR-051/C-001
   it("creates the seven tables, and app_settings holds no row", async () => {
     const found = await pool.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = ANY($2::text[]) ORDER BY table_name",
@@ -62,7 +62,7 @@ describe("migration 012: assistant tables", () => {
     await refused(addMessage, ["k-3", "c-check", 2, "robot"]);
   });
 
-  // cites: ADR-036/C-001, ADR-034/C-012, ADR-035/C-023, ADR-035/C-024
+  // cites: ADR-051/C-001, ADR-034/C-012, ADR-035/C-023, ADR-035/C-024
   it("refuses a bad origin, a bad target type, a negative cost and a second settings row", async () => {
     await refused(
       "INSERT INTO memories (id, text, origin, created_at, updated_at) VALUES ('mem-1', 'x', 'guessed', now(), now())",

@@ -120,7 +120,7 @@ describe("anthropic label provider", () => {
     expect((await readWith({ ...FULL, fat: null })).fat).toBeNull();
   });
 
-  // cites: REQ-003/AC-010, ADR-005/C-001
+  // cites: REQ-003/AC-010, ADR-040/C-001
   it("sends one structured-output request with the image, the key header and the default model", async () => {
     const { fetchFn, calls } = fakeFetch(textReply(FULL));
     await createAnthropicLabelProvider({ apiKey: TEST_KEY, fetchFn }).readLabel(PNG);
@@ -136,7 +136,7 @@ describe("anthropic label provider", () => {
     expect(image.source.data).toBe("iVBORw0K");
   });
 
-  // cites: REQ-003/AC-010, ADR-005/C-001
+  // cites: REQ-003/AC-010, ADR-040/C-001
   it("asks for json_schema output and sends no tools, no tool_choice and no sampling parameters", async () => {
     const { fetchFn, calls } = fakeFetch(textReply(FULL));
     await createAnthropicLabelProvider({ apiKey: TEST_KEY, fetchFn }).readLabel(PNG);
@@ -236,7 +236,7 @@ describe("anthropic label provider", () => {
     expect(() => createAnthropicLabelProvider({ apiKey: " " })).toThrow(LabelProviderError);
   });
 
-  // cites: ADR-005/C-001, ADR-005/C-002
+  // cites: ADR-040/C-001, ADR-040/C-002
   it("logs only the run id and the outcome, never the key or the photo", async () => {
     const lines: string[] = [];
     const { fetchFn } = fakeFetch(textReply(FULL));
@@ -255,7 +255,7 @@ describe("anthropic label provider", () => {
     expect(lines.join("")).not.toContain(TEST_KEY);
   });
 
-  // cites: ADR-005/C-001, ADR-005/C-002, Diet-Companion/diet-companion#64
+  // cites: ADR-040/C-001, ADR-040/C-002, Diet-Companion/diet-companion#64
   it("logs status, error type and request id of a 400 with a JSON error body, never the message", async () => {
     const body = JSON.stringify({
       type: "error",
@@ -275,7 +275,7 @@ describe("anthropic label provider", () => {
     expect(String((error as Error).message)).not.toContain(SECRET_MESSAGE);
   });
 
-  // cites: ADR-005/C-001, ADR-005/C-002, Diet-Companion/diet-companion#64
+  // cites: ADR-040/C-001, ADR-040/C-002, Diet-Companion/diet-companion#64
   it("logs a 401 with the request id taken from the request-id header", async () => {
     const body = JSON.stringify({
       type: "error",
@@ -288,7 +288,7 @@ describe("anthropic label provider", () => {
     expect(lines.join("")).not.toContain(SECRET_MESSAGE);
   });
 
-  // cites: ADR-005/C-001, ADR-005/C-002, Diet-Companion/diet-companion#64
+  // cites: ADR-040/C-001, ADR-040/C-002, Diet-Companion/diet-companion#64
   it("still logs the status when the error body is not JSON, and drops unsafe values", async () => {
     const plain = await failWith(`upstream says: ${SECRET_MESSAGE}`, 502);
     expect(plain.lines).toEqual(["label.read run_id=none outcome=provider.http status=502"]);

@@ -8,7 +8,7 @@ declare function fetch(
 ): Promise<FetchResponse>;
 declare const AbortSignal: { timeout(ms: number): unknown };
 
-/** The outcome codes of a failed call (ADR-030/C-013). */
+/** The outcome codes of a failed call (ADR-042/C-013). */
 export type CompleteOutcomeCode =
   | "provider.timeout"
   | "provider.unreachable"
@@ -27,7 +27,7 @@ export interface CompleteProvider {
 }
 
 export interface AnthropicCompleterOptions {
-  /** The provider key. Comes from hosting secret configuration; never logged (ADR-005/C-001). */
+  /** The provider key. Comes from hosting secret configuration; never logged (ADR-042/C-001). */
   apiKey: string;
   /** Default claude-sonnet-5-5. */
   model?: string;

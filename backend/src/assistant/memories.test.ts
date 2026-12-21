@@ -67,7 +67,7 @@ describe("memory routes", () => {
     expect((await messages.listMemories()).map((m) => m.text)).toEqual(["keep me"]);
   });
 
-  // cites: REQ-032/AC-012, IF-001@2.6.0#deleteMemory
+  // cites: REQ-032/AC-024, IF-001@2.6.0#deleteMemory
   it("deletes a memory so it is no longer listed", async () => {
     const { app, messages } = setup();
     const memory = messages.seedMemory("tuna at most twice a week", SAVED[0]!);

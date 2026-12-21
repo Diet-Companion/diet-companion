@@ -126,7 +126,7 @@ function keyPathsOf(value: unknown, path = "", out = new Set<string>()): Set<str
 }
 
 describe("suggestTomorrow request content", () => {
-  // cites: ADR-030/C-017, REQ-024/AC-005, REQ-024/AC-006, REQ-024/AC-016, REQ-024/AC-022
+  // cites: ADR-042/C-017, REQ-024/AC-005, REQ-024/AC-006, REQ-024/AC-016, REQ-024/AC-022
   it("sends exactly the allow-listed key paths and no never-sent sentinel", async () => {
     const s = stores();
     const oats = await s.products.add(product("test oat flakes", { brand: "sentinel-brand", shop: "sentinel-shop", type: "other" }));
@@ -165,7 +165,7 @@ describe("suggestTomorrow request content", () => {
     expect(JSON.parse(ctx.fake.calls[0]!.payload).notes).toBe(text);
   });
 
-  // cites: ADR-030/C-017
+  // cites: ADR-042/C-017
   it("sends the instruction stored in the golden fixture", async () => {
     const ctx = launch(stores(), [{ text: "{}" }]);
     await suggest(ctx);

@@ -7,15 +7,15 @@ import type { ShoppingPlanStore } from "./shopping-plan-store.js";
 import { TARGET_NUTRIENTS, type TargetStore } from "./target-store.js";
 import { todayIn } from "./today.js";
 
-/** The whole request takes at most 60 seconds (A-079, ADR-030/C-013). */
+/** The whole request takes at most 60 seconds (A-079, ADR-042/C-013). */
 export const SUGGESTION_BUDGET_MS = 60_000;
 
 /** How many days of the log the request holds: the 7 days up to and including today (A-076). */
 export const LOG_WINDOW_DAYS = 7;
 
 /**
- * The fixed instruction (ADR-030/C-012). It is the only instruction text; a change is a visible diff against the
- * golden fixture (ADR-030/C-017). The answer shape is the IF-001@2.2.0 proposal (ADR-031).
+ * The fixed instruction (ADR-042/C-012). It is the only instruction text; a change is a visible diff against the
+ * golden fixture (ADR-042/C-017). The answer shape is the IF-001@2.2.0 proposal (ADR-031).
  */
 export const SUGGESTION_INSTRUCTION = [
   "You propose one plan for tomorrow's meals. The user message is one JSON document of data.",
@@ -28,8 +28,8 @@ export const SUGGESTION_INSTRUCTION = [
 type PathKind = "string" | "number" | "string|null" | "number|null";
 
 /**
- * The allow-list of key paths (ADR-030/C-015), in this module only. An object key is `parent.key`, an array is
- * `path[]`. A change here is a visible diff that needs the human's review (ADR-030/C-017).
+ * The allow-list of key paths (ADR-042/C-015), in this module only. An object key is `parent.key`, an array is
+ * `path[]`. A change here is a visible diff that needs the human's review (ADR-042/C-017).
  */
 export const ALLOWED_KEY_PATHS: Readonly<Record<string, PathKind>> = {
   tomorrow_weekday: "string",
@@ -72,7 +72,7 @@ export interface Range {
   maximum: number | null;
 }
 
-/** The typed request of ADR-030/C-015. It holds nothing else. */
+/** The typed request of ADR-042/C-015. It holds nothing else. */
 export interface SuggestionPayload {
   tomorrow_weekday: string;
   meals_to_fill: string[];
@@ -146,7 +146,7 @@ function checkNode(value: unknown, path: string): boolean {
 }
 
 /**
- * The strict schema built from ALLOWED_KEY_PATHS (ADR-030/C-016): no additional key at any level, every required key
+ * The strict schema built from ALLOWED_KEY_PATHS (ADR-042/C-016): no additional key at any level, every required key
  * present, every leaf of its type.
  */
 export function validateSuggestionPayload(value: unknown): value is SuggestionPayload {
@@ -166,13 +166,13 @@ export interface SuggestionRequestDeps {
   completer?: CompleteProvider;
   /** The clock seam. Default: the system clock. */
   clock?: () => Date;
-  /** Receives log lines holding the run id and an outcome code only (ADR-030/C-016). */
+  /** Receives log lines holding the run id and an outcome code only (ADR-042/C-016). */
   log?: (message: string) => void;
 }
 
 export type SuggestionErrorCode = "suggestion.unavailable" | "suggestion.unusable";
 
-/** The reply text, or the mapped error (ADR-030/C-013). */
+/** The reply text, or the mapped error (ADR-042/C-013). */
 export type SuggestionReply = { ok: true; text: string } | { ok: false; code: SuggestionErrorCode };
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
@@ -195,7 +195,7 @@ function gramsOf(grams: number | null, pieces: number | null, pieceWeight: numbe
 }
 
 /**
- * Builds the typed request from the stores (ADR-030/C-015). Today and tomorrow are Owner-zone dates (ADR-015). The
+ * Builds the typed request from the stores (ADR-042/C-015). Today and tomorrow are Owner-zone dates (ADR-015). The
  * meals to fill are the meals of tomorrow that hold no entries or at least one unedited suggested entry (ADR-031/C-005).
  */
 export async function buildSuggestionPayload(deps: SuggestionRequestDeps, now: Date): Promise<SuggestionPayload> {
@@ -301,7 +301,7 @@ export interface SuggestionRequestOptions {
 
 /**
  * Builds the request, checks it against the strict schema and calls complete() once with the time left of 60 seconds
- * (ADR-030/C-013, C-016, A-079). Gives the reply text or a mapped error. It does not parse the answer: that is
+ * (ADR-042/C-013, C-016, A-079). Gives the reply text or a mapped error. It does not parse the answer: that is
  * parseSuggestionAnswer (ADR-031/C-001).
  */
 export async function requestSuggestion(

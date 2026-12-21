@@ -84,7 +84,7 @@ describe("forget that", () => {
     expect((await c.messages.listMemories()).map((memory) => memory.text)).toEqual([OLD_FACT]);
   });
 
-  // cites: REQ-032/AC-014
+  // cites: REQ-032/AC-020
   it("deletes nothing and says so when today's conversation saved no memory", async () => {
     const c = await setup([ask(use("f1", "forget_memory", {})), say("Nothing to forget.")]);
     const res = await send(c, "forget that");
@@ -94,7 +94,7 @@ describe("forget that", () => {
     expect((await c.messages.listMemories()).map((memory) => memory.text)).toEqual([OLD_FACT]);
   });
 
-  // cites: REQ-032/AC-013, AC-014
+  // cites: REQ-032/AC-013, AC-020
   it("forgets once: a second 'forget that' finds nothing to forget", async () => {
     const c = await setup([
       ask(use("s1", "save_memory", { text: FACT })),
@@ -111,7 +111,7 @@ describe("forget that", () => {
     expect((await c.messages.listMemories()).map((memory) => memory.text)).toEqual([OLD_FACT]);
   });
 
-  // cites: REQ-032/AC-014
+  // cites: REQ-032/AC-020
   it("does not delete a memory when the newest reply only answered", async () => {
     const c = await setup([ask(use("f1", "forget_memory", {})), say("Hmm.")]);
     await send(c, "forget that");

@@ -83,7 +83,7 @@ export class MessageTransaction {
    * reply copies it as memory_refusal (ADR-058/C-002). The message still commits with the kept change.
    */
   memoryRefusal: "one_change_per_message" | undefined;
-  /** True once forget_memory found no memory to delete (REQ-032/AC-014). */
+  /** True once forget_memory found no memory to delete (REQ-032/AC-020). */
   nothingToForget = false;
   /**
    * The memories 'forget that' names because the newest reply only used them, in their current text and creation order
