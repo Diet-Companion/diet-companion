@@ -34,7 +34,7 @@ export type UndoRecord =
   /** A memory this reply deleted on 'forget that'; the undo puts it back (ADR-036/C-003). */
   | {
       kind: "memory_forgotten";
-      memory: { id: string; text: string; origin: "stated" | "noticed"; created_at: string };
+      memory: { id: string; text: string; origin: "stated" | "noticed"; created_at: string; pattern_key?: string | null };
     }
   | { kind: "undid"; reply_id: string };
 
@@ -55,6 +55,8 @@ export interface StoredMemory {
   text: string;
   origin: "stated" | "noticed";
   created_at: Date;
+  /** The candidate id a noticed memory was saved from; absent or null otherwise (ADR-056/C-001). Never in IF-001. */
+  pattern_key?: string | null;
 }
 
 /** One stored undo row: the reply it belongs to, its place in the reply, and the record. */
@@ -117,13 +119,20 @@ export interface MessageHandle {
    */
   softDeleteProduct(id: string, at: Date): Promise<boolean>;
   /** Saves a stated memory in the same transaction (ADR-036/C-003). The row goes with the transaction on a rollback. */
-  saveMemory(text: string, at: Date, origin?: StoredMemory["origin"]): Promise<StoredMemory>;
+  saveMemory(text: string, at: Date, origin?: StoredMemory["origin"], patternKey?: string): Promise<StoredMemory>;
   /** Takes the memory lock until the transaction ends, so two messages cannot both pass the limit (ADR-036/C-002). */
   lockMemories(): Promise<void>;
   /** Every memory as this transaction sees it, oldest first, so one this message just saved counts. */
   listMemories(): Promise<StoredMemory[]>;
   /** Deletes a memory; true when it was there. Used by an undo (ADR-036/C-003). */
   deleteMemory(id: string): Promise<boolean>;
+  /**
+   * Deletes a memory as 'forget that' does and, when it has a pattern key, records the key as dismissed in the same
+   * transaction (ADR-056/C-002). True when it was there. A key already dismissed stays as it is.
+   */
+  deleteMemoryDismissing(id: string, at: Date): Promise<boolean>;
+  /** The pattern keys the Owner dismissed, as this transaction sees them (ADR-056/C-003). */
+  listDismissedPatterns(): Promise<string[]>;
   /** Puts a memory back as it was, with its id and times. Used by an undo of a replace (ADR-036/C-003). */
   restoreMemory(memory: StoredMemory): Promise<void>;
 }
@@ -137,5 +146,7 @@ export interface MessageStore {
   /** Changes the text of a memory and nothing else, not even created_at (IF-001@2.6.0 editMemory). Undefined when unknown. */
   editMemory(id: string, text: string, at: Date): Promise<StoredMemory | undefined>;
   /** Deletes a memory outside any message transaction (IF-001@2.6.0 deleteMemory). True when it was there. */
-  removeMemory(id: string): Promise<boolean>;
+  removeMemory(id: string, at?: Date): Promise<boolean>;
+  /** The pattern keys the Owner dismissed by deleting a noticed memory, read outside any message transaction (ADR-056/C-003). */
+  listDismissedPatterns(): Promise<string[]>;
 }

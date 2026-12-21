@@ -8,10 +8,39 @@ import type { MessageHandle, MessageStore, StoredMemory, UndoRecord } from "./me
 
 /** Every memory, oldest first, on a pool or on the client of an open transaction. */
 async function readMemories(db: pg.Pool | pg.PoolClient): Promise<StoredMemory[]> {
-  const found = await db.query<{ id: string; text: string; origin: "stated" | "noticed"; created_at: Date }>(
-    "SELECT id, text, origin, created_at FROM memories ORDER BY created_at, id",
-  );
+  const found = await db.query<{
+    id: string;
+    text: string;
+    origin: "stated" | "noticed";
+    created_at: Date;
+    pattern_key: string | null;
+  }>("SELECT id, text, origin, created_at, pattern_key FROM memories ORDER BY created_at, id");
   return found.rows;
+}
+
+/** The dismissed pattern keys, on a pool or on the client of an open transaction (ADR-056/C-003). */
+async function readDismissed(db: pg.Pool | pg.PoolClient): Promise<string[]> {
+  const found = await db.query<{ pattern_key: string }>("SELECT pattern_key FROM dismissed_patterns ORDER BY pattern_key");
+  return found.rows.map((row) => row.pattern_key);
+}
+
+/**
+ * Deletes a memory and, when it has a pattern key, records the key as dismissed on the same client, ignoring a key
+ * already there (ADR-056/C-002). True when the memory was there.
+ */
+async function deleteDismissing(client: pg.PoolClient, id: string, at: Date): Promise<boolean> {
+  const gone = await client.query<{ pattern_key: string | null }>(
+    "DELETE FROM memories WHERE id = $1::text RETURNING pattern_key",
+    [id],
+  );
+  const key = gone.rows[0]?.pattern_key;
+  if (key) {
+    await client.query(
+      "INSERT INTO dismissed_patterns (pattern_key, dismissed_at) VALUES ($1::text, $2::timestamptz) ON CONFLICT DO NOTHING",
+      [key, at],
+    );
+  }
+  return gone.rows.length === 1;
 }
 
 interface UndoRowRecord {
@@ -48,9 +77,24 @@ export class PostgresMessageStore implements MessageStore {
     return changed.rows[0];
   }
 
-  async removeMemory(id: string): Promise<boolean> {
-    const gone = await this.pool.query("DELETE FROM memories WHERE id = $1::text", [id]);
-    return (gone.rowCount ?? 0) > 0;
+  async removeMemory(id: string, at: Date = new Date()): Promise<boolean> {
+    // The memory page (ADR-056/C-002): the delete and the dismissal are one transaction.
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const gone = await deleteDismissing(client, id, at);
+      await client.query("COMMIT");
+      return gone;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  listDismissedPatterns(): Promise<string[]> {
+    return readDismissed(this.pool);
   }
 
   async run<T>(day: string, at: Date, work: (handle: MessageHandle) => Promise<T>): Promise<T> {
@@ -124,14 +168,14 @@ export class PostgresMessageStore implements MessageStore {
           await removePlanEntriesOfProduct(client, id);
           return true;
         },
-        saveMemory: async (text, savedAt, origin = "stated") => {
+        saveMemory: async (text, savedAt, origin = "stated", patternKey) => {
           const id = this.newId();
           await client.query(
-            `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id)
-             VALUES ($1::text, $2::text, $4::text, $3::timestamptz, $3::timestamptz, NULL)`,
-            [id, text, savedAt, origin],
+            `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id, pattern_key)
+             VALUES ($1::text, $2::text, $4::text, $3::timestamptz, $3::timestamptz, NULL, $5::text)`,
+            [id, text, savedAt, origin, patternKey ?? null],
           );
-          return { id, text, origin, created_at: savedAt };
+          return { id, text, origin, created_at: savedAt, pattern_key: patternKey ?? null };
         },
         lockMemories: async () => {
           await client.query("SELECT pg_advisory_xact_lock(hashtext('memories'))");
@@ -142,11 +186,13 @@ export class PostgresMessageStore implements MessageStore {
           const gone = await client.query("DELETE FROM memories WHERE id = $1::text", [id]);
           return gone.rowCount === 1;
         },
+        deleteMemoryDismissing: (id) => deleteDismissing(client, id, at),
+        listDismissedPatterns: () => readDismissed(client),
         restoreMemory: async (memory) => {
           await client.query(
-            `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id)
-             VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $4::timestamptz, NULL)`,
-            [memory.id, memory.text, memory.origin, memory.created_at],
+            `INSERT INTO memories (id, text, origin, created_at, updated_at, source_reply_id, pattern_key)
+             VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $4::timestamptz, NULL, $5::text)`,
+            [memory.id, memory.text, memory.origin, memory.created_at, memory.pattern_key ?? null],
           );
         },
       };

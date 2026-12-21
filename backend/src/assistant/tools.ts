@@ -1045,6 +1045,8 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
   const id = input.candidate_id;
   const candidate = (ctx.noticed ?? []).find((item) => item.id === id);
   if (!candidate) return refusal({ error: "memory.candidate_unknown" });
+  // A dismissed pattern saves nothing, even if it was offered before it was dismissed (ADR-056/C-003, R-037).
+  if ((await ctx.tx.dismissedPatterns()).includes(candidate.id)) return refusal({ error: "memory.candidate_dismissed" });
   if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined) {
     return refusal({ error: "memory.conflict_pending" });
   }
@@ -1053,7 +1055,7 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
   // that was lost (ADR-057/C-002, A-178). It records no memory_refusal and may be offered in a later message.
   if (ctx.tx.memoryChanged()) return refusal({ error: "memory.noticed_dropped" });
   try {
-    const saved = await ctx.tx.saveMemory(candidate.text, "noticed");
+    const saved = await ctx.tx.saveMemory(candidate.text, "noticed", candidate.id);
     return result({ saved_memory_id: saved.id });
   } catch (error) {
     return limitRefusal(ctx, error);

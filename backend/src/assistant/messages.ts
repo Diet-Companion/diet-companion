@@ -405,7 +405,12 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     // Owner's message (ADR-036/C-004). A failed scan offers none; the stored message text stays the Owner's own.
     let noticed: NoticedCandidate[] = [];
     try {
-      noticed = await noticedCandidates(deps.plans, await deps.messages.listMemories(), today);
+      noticed = await noticedCandidates(
+        deps.plans,
+        await deps.messages.listMemories(),
+        today,
+        await deps.messages.listDismissedPatterns(),
+      );
     } catch {
       noticed = [];
     }
