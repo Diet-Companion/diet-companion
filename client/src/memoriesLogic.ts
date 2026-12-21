@@ -22,7 +22,8 @@ export type EditCheck = "ok" | "blank" | "too_long";
 /** A blank text is refused by the server too (MemoryUpdate); a longer one than MEMORY_MAX is never sent. */
 export function checkEdit(text: string): EditCheck {
   if (text.trim() === "") return "blank";
-  if (text.length > MEMORY_MAX) return "too_long";
+  // Counted in Unicode code points, as IF-001@2.9.0 and R-036 set it.
+  if (Array.from(text).length > MEMORY_MAX) return "too_long";
   return "ok";
 }
 
@@ -45,6 +46,7 @@ export async function saveEdit(
   const result = await api.editMemory(id, text);
   if (result.kind === "unauthorized") return { kind: "unauthorized" };
   if (result.kind === "failed") return { kind: "failed" };
+  if (result.kind === "too_long") return { kind: "refused", reason: "too_long" };
   if (result.kind === "not_found") return { kind: "gone", items: items.filter((m) => m.id !== id) };
   return { kind: "saved", items: items.map((m) => (m.id === id ? result.memory : m)) };
 }

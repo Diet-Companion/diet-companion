@@ -7,7 +7,7 @@ import { DishPickRefused, EntryMissing, EntryRefused, readAmount, type PlanRoute
 import { MAX_LOOKUP_NAME } from "../product-lookup.js";
 import { DuplicateProductError, isSelectable, type NewProduct, type Product } from "../products.js";
 import { MemoryLimitError, OneDayPerMessageError, type MessageTransaction } from "./message-transaction.js";
-import { MAX_MEMORY_TEXT } from "./message-store.js";
+import { MAX_MEMORY_TEXT, memoryTextLength } from "./message-store.js";
 import type { NoticedCandidate } from "./noticed.js";
 import {
   closerProposal,
@@ -983,7 +983,7 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
     return refusal({ error: "tool.input_invalid" });
   }
   const text = input.text.trim();
-  if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
+  if (text === "" || memoryTextLength(text) > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
   // The slot check runs before the conflict guard and the limit check (ADR-057/C-003).
   if (slotTaken(ctx)) return oneChangeRefused(ctx, text);
   // A message that asked which memory to keep saves nothing until the Owner answers (REQ-032/AC-005, ADR-036/C-005).
@@ -1153,7 +1153,7 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
     return refusal({ error: "tool.input_invalid" });
   }
   const text = input.text.trim();
-  if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
+  if (text === "" || memoryTextLength(text) > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
   if (slotTaken(ctx)) return oneChangeRefused(ctx, text);
   if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined || ctx.tx.askedLimit) {
     return refusal({ error: "memory.conflict_pending" });

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { MEMORY_LIMIT, type MessageStore, type StoredMemory } from "./message-store.js";
+import { MAX_MEMORY_TEXT, MEMORY_LIMIT, memoryTextLength, type MessageStore, type StoredMemory } from "./message-store.js";
 
 /** Dependencies of the memory routes (CMP-002, IF-001@2.6.0 listMemories, editMemory, deleteMemory). */
 export interface MemoryRouteDeps {
@@ -57,6 +57,18 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: MemoryRouteDeps
     const text = readText(request.body);
     if (text === null) {
       return sendError(request, reply, 400, "request.invalid", "The body must be {text} with text a non-blank string.");
+    }
+    // R-036, IF-001@2.9.0 editMemory: over 500 code points is refused and the memory stays as it was.
+    const length = memoryTextLength(text);
+    if (length > MAX_MEMORY_TEXT) {
+      const runId = request.headers["x-run-id"];
+      return reply.code(400).send({
+        code: "memory.too_long",
+        message: "The memory text is too long.",
+        max: MAX_MEMORY_TEXT,
+        length,
+        ...(typeof runId === "string" ? { run_id: runId } : {}),
+      });
     }
     const changed = await deps.messages.editMemory(request.params.id, text, clock());
     if (!changed) return notFound(request, reply);
