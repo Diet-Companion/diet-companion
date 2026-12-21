@@ -976,7 +976,7 @@ async function adjustPlan(ctx: ToolContext, input: unknown): Promise<ToolResult>
  * save_memory (REQ-032/AC-001, ADR-036/C-003): keeps a lasting fact the Owner stated as a memory of origin stated. It
  * saves at once in the message's transaction, with no confirmation. The server adds the 'Remembered:' line and sets
  * memory_outcome from the saved memory, never from the model's words (ADR-050/C-004). A blank or too long text, or any
- * other input, saves nothing. Several facts in one message are several calls.
+ * other input, saves nothing. A message changes at most one memory: a later change is refused (R-038, ADR-057/C-001).
  */
 async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!isRecord(input) || Object.keys(input).length !== 1 || typeof input.text !== "string") {
@@ -984,18 +984,41 @@ async function saveMemory(ctx: ToolContext, input: unknown): Promise<ToolResult>
   }
   const text = input.text.trim();
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
+  // The slot check runs before the conflict guard and the limit check (ADR-057/C-003).
+  if (slotTaken(ctx)) return oneChangeRefused(ctx, text);
   // A message that asked which memory to keep saves nothing until the Owner answers (REQ-032/AC-005, ADR-036/C-005).
-  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined || ctx.tx.forgotten.length > 0) {
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined) {
     return refusal({ error: "memory.conflict_pending" });
   }
-  // One memory write per message, so 'forget that' has one memory to delete (operator decision on #571).
-  if (memoryWritten(ctx)) return refusal({ error: "change.one_per_message" });
+  // A stated fact is kept over a noticed pattern saved earlier in this message: that save is undone (ADR-057/C-002).
+  const dropped = await ctx.tx.dropNoticedSave();
   try {
     const saved = await ctx.tx.saveMemory(text);
-    return result({ saved_memory_id: saved.id });
+    return result({ saved_memory_id: saved.id, ...(dropped ? { noticed_pattern_dropped: true } : {}) });
   } catch (error) {
     return limitRefusal(ctx, error);
   }
+}
+
+/**
+ * True when this message already made its one memory change and it is not a noticed save that a stated change may displace
+ * (R-038, ADR-057/C-001, C-002).
+ */
+function slotTaken(ctx: ToolContext): boolean {
+  return ctx.tx.memoryChanged() && !ctx.tx.holdsNoticedSave();
+}
+
+/**
+ * The refusal of a second memory change in one message (R-038, ADR-057/C-001): nothing is written, no question is asked
+ * and none is left pending, and the reply records memory_refusal (ADR-058/C-002). The tool result carries the text of the
+ * refused fact, as data, so the model can name it. The message still commits with the kept change.
+ */
+function oneChangeRefused(ctx: ToolContext, refusedText?: string): ToolResult {
+  ctx.tx.memoryRefusal = "one_change_per_message";
+  const body = JSON.stringify({ error: "memory.one_change_refused", reason: "change.one_per_message" });
+  if (refusedText === undefined) return { content: body, isError: true };
+  // A refused fact cannot close the block: every less-than sign is escaped (ADR-044/C-006).
+  return { content: `${body}<data kind="refused_fact">${JSON.stringify(refusedText).replaceAll("<", "&lt;")}</data>`, isError: true };
 }
 
 /** True once this message saved or replaced a memory: a message writes at most one memory. */
@@ -1026,7 +1049,9 @@ async function saveNoticedMemory(ctx: ToolContext, input: unknown): Promise<Tool
     return refusal({ error: "memory.conflict_pending" });
   }
   if (ctx.tx.savedMemories.some((memory) => memory.text === candidate.text)) return refusal({ error: "memory.already_saved" });
-  if (memoryWritten(ctx) || ctx.tx.forgotten.length > 0) return refusal({ error: "change.one_per_message" });
+  // A noticed pattern that meets another change of this message is dropped with no refusal, and the Owner stated nothing
+  // that was lost (ADR-057/C-002, A-178). It records no memory_refusal and may be offered in a later message.
+  if (ctx.tx.memoryChanged()) return refusal({ error: "memory.noticed_dropped" });
   try {
     const saved = await ctx.tx.saveMemory(candidate.text, "noticed");
     return result({ saved_memory_id: saved.id });
@@ -1062,10 +1087,11 @@ async function askConflict(ctx: ToolContext, input: unknown): Promise<ToolResult
   const ids = input.memory_ids as unknown[];
   if (ids.length === 0 || ids.some((id) => typeof id !== "string")) return refusal({ error: "tool.input_invalid" });
   const named = [...new Set(ids as string[])];
+  if (slotTaken(ctx)) return oneChangeRefused(ctx);
   if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote) return refusal({ error: "memory.conflict_pending" });
-  if (ctx.tx.savedMemories.length > 0 || ctx.tx.replacedMemories.length > 0) return refusal({ error: "tool.input_invalid" });
   const known = new Set((await ctx.tx.listMemories()).map((memory) => memory.id));
   if (named.some((id) => !known.has(id))) return refusal({ error: "memory.not_found" });
+  await ctx.tx.dropNoticedSave();
   ctx.tx.askConflict(named);
   return result({ asked: true });
 }
@@ -1076,12 +1102,12 @@ async function askConflict(ctx: ToolContext, input: unknown): Promise<ToolResult
  * no tool ever writes the note. The server sets memory_outcome from it (ADR-050/C-004).
  */
 async function askNoteConflict(ctx: ToolContext): Promise<ToolResult> {
+  if (slotTaken(ctx)) return oneChangeRefused(ctx);
   if (ctx.tx.askedNote || ctx.tx.askedMemoryIds !== undefined) return refusal({ error: "memory.conflict_pending" });
-  if (ctx.tx.savedMemories.length > 0 || ctx.tx.replacedMemories.length > 0 || ctx.tx.noteAnswer !== undefined) {
-    return refusal({ error: "tool.input_invalid" });
-  }
+  if (ctx.tx.noteAnswer !== undefined) return refusal({ error: "tool.input_invalid" });
   const notes = ctx.notes ? (await ctx.notes.read()).text : "";
   if (notes.trim() === "") return refusal({ error: "note.empty" });
+  await ctx.tx.dropNoticedSave();
   ctx.tx.askNoteConflict();
   return result({ asked: true });
 }
@@ -1128,14 +1154,8 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
   }
   const text = input.text.trim();
   if (text === "" || text.length > MAX_MEMORY_TEXT) return refusal({ error: "tool.input_invalid" });
-  if (
-    ctx.tx.askedMemoryIds !== undefined ||
-    ctx.tx.askedNote ||
-    ctx.tx.noteAnswer !== undefined ||
-    ctx.tx.askedLimit ||
-    memoryWritten(ctx) ||
-    ctx.tx.forgotten.length > 0
-  ) {
+  if (slotTaken(ctx)) return oneChangeRefused(ctx, text);
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined || ctx.tx.askedLimit) {
     return refusal({ error: "memory.conflict_pending" });
   }
   try {
@@ -1143,9 +1163,15 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
     // (REQ-032/AC-008, ADR-036/C-002, C-005).
     const allowed = (await ctx.tx.pendingConflict()).includes(input.old_memory_id) || (await ctx.tx.pendingLimit());
     if (!allowed) return refusal({ error: "memory.conflict_pending" });
+    const heldNoticed = ctx.tx.holdsNoticedSave();
     const done = await ctx.tx.replaceMemory(text, input.old_memory_id);
     if (!done) return refusal({ error: "memory.not_found" });
-    return result({ saved_memory_id: done.saved.id, removed_memory_id: done.old.id });
+    const dropped = heldNoticed && (await ctx.tx.dropNoticedSave(true));
+    return result({
+      saved_memory_id: done.saved.id,
+      removed_memory_id: done.old.id,
+      ...(dropped ? { noticed_pattern_dropped: true } : {}),
+    });
   } catch {
     throw new SaveFailedError("a save failed");
   }
@@ -1157,20 +1183,17 @@ async function replaceMemory(ctx: ToolContext, input: unknown): Promise<ToolResu
  */
 async function forgetMemory(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   if (!hasNoInput(input)) return refusal({ error: "tool.input_invalid" });
-  if (
-    ctx.tx.savedMemories.length > 0 ||
-    ctx.tx.replacedMemories.length > 0 ||
-    ctx.tx.askedMemoryIds !== undefined ||
-    ctx.tx.askedNote ||
-    ctx.tx.noteAnswer !== undefined ||
-    ctx.tx.askedLimit ||
-    ctx.tx.forgotten.length > 0
-  ) {
+  if (slotTaken(ctx)) return oneChangeRefused(ctx);
+  if (ctx.tx.askedMemoryIds !== undefined || ctx.tx.askedNote || ctx.tx.noteAnswer !== undefined || ctx.tx.askedLimit) {
     return refusal({ error: "change.one_per_message" });
   }
   try {
+    const heldNoticed = ctx.tx.holdsNoticedSave();
     const gone = await ctx.tx.forgetMemory();
-    if (gone) return result({ removed_memory_id: gone.id });
+    if (gone) {
+      const dropped = heldNoticed && (await ctx.tx.dropNoticedSave(true));
+      return result({ removed_memory_id: gone.id, ...(dropped ? { noticed_pattern_dropped: true } : {}) });
+    }
   } catch {
     throw new SaveFailedError("a save failed");
   }

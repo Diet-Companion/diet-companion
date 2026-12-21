@@ -137,6 +137,8 @@ function toMessage(turn: StoredTurn) {
     screen_ref: turn.screen_ref,
     // IF-001@2.8.0 (ADR-055/C-004): set only for an Owner message sent with a photo. The read values are never returned.
     ...(turn.role === "owner" && turn.photo_read != null ? { had_photo: true } : {}),
+    // IF-001@2.9.0 (ADR-058/C-003): set only on a reply that refused a second memory change; absent on every other message.
+    ...(turn.role === "assistant" && turn.memory_refusal != null ? { memory_refusal: turn.memory_refusal } : {}),
   };
 }
 
@@ -583,7 +585,14 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
     const stored = await deps.conversations.append(
       today,
       { text, at: receivedAt, id: reserved?.owner, ...(photoRead === undefined ? {} : { photo_read: photoRead }) },
-      { text: answer, outcome, screen_ref: screenRef, at: clock(), id: reserved?.reply },
+      {
+        text: answer,
+        outcome,
+        screen_ref: screenRef,
+        at: clock(),
+        id: reserved?.reply,
+        ...(tx.memoryRefusal === undefined ? {} : { memory_refusal: tx.memoryRefusal }),
+      },
     );
     // Only an answered, stored reply marks the month warned, so a failed message never does.
     let spendWarning = false;
@@ -619,6 +628,8 @@ export function registerAssistantRoutes(app: FastifyInstance, deps: AssistantRou
       asked_memory_ids: askedMemoryIds,
       // IF-001@2.7.0 (ADR-052/C-007): the memories this reply used; on the used-only refusal, the ones it names.
       used_memory_ids: tx.usedMemoryIds,
+      // IF-001@2.9.0 (ADR-058/C-002): why a second memory change was refused, set by the server and never by the model's text.
+      memory_refusal: tx.memoryRefusal ?? null,
     });
   });
 }

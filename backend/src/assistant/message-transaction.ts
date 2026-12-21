@@ -78,6 +78,11 @@ export class MessageTransaction {
   noteAnswer: "kept" | "change_advised" | undefined;
   /** The memories this message deleted on 'forget that' (REQ-032/AC-013). */
   readonly forgotten: StoredMemory[] = [];
+  /**
+   * Set once a memory tool call was refused because this message already changed a memory (ADR-057/C-001, R-038). The
+   * reply copies it as memory_refusal (ADR-058/C-002). The message still commits with the kept change.
+   */
+  memoryRefusal: "one_change_per_message" | undefined;
   /** True once forget_memory found no memory to delete (REQ-032/AC-014). */
   nothingToForget = false;
   /**
@@ -333,6 +338,40 @@ export class MessageTransaction {
     this.savedMemories.push(saved);
     this.undoRecords.push({ kind: "memory_created", memory_id: saved.id });
     return saved;
+  }
+
+  /** True once this message saved, replaced or forgot a memory: the message's one memory change is taken (R-038). */
+  memoryChanged(): boolean {
+    return this.savedMemories.length > 0 || this.replacedMemories.length > 0 || this.forgotten.length > 0;
+  }
+
+  /** True when the message's one memory change is a noticed save and nothing else (ADR-057/C-002). */
+  holdsNoticedSave(): boolean {
+    const [only] = this.savedMemories;
+    return (
+      this.savedMemories.length === 1 &&
+      only?.origin === "noticed" &&
+      this.replacedMemories.length === 0 &&
+      this.forgotten.length === 0
+    );
+  }
+
+  /**
+   * Undoes this message's noticed save in the same transaction, with its inverse, so a stated change can take the slot
+   * (ADR-057/C-002). The pattern records no dismissal and may be offered in a later message. Returns false, changing
+   * nothing, when the message holds no noticed save. `after` is true when the stated change was already made, so the
+   * noticed save is no longer the only change.
+   */
+  async dropNoticedSave(after = false): Promise<boolean> {
+    if (!after && !this.holdsNoticedSave()) return false;
+    const dropped = this.savedMemories.find((memory) => memory.origin === "noticed");
+    if (dropped === undefined) return false;
+    const handle = await this.open();
+    await handle.deleteMemory(dropped.id);
+    this.savedMemories.splice(this.savedMemories.indexOf(dropped), 1);
+    const at = this.undoRecords.findIndex((record) => record.kind === "memory_created" && record.memory_id === dropped.id);
+    if (at >= 0) this.undoRecords.splice(at, 1);
+    return true;
   }
 
   /**
