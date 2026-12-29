@@ -688,6 +688,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           DISABLE_AUTOUPDATER: "1"
+          FORCE_PROMPT_CACHING_5M: "1"          # not 1 hour: a run's steps are close together, and it costs less to write
         run: |
           # Actions runs steps with bash -e; turn it off so a failing claude still reaches the
           # exit-code and stderr handling below.
