@@ -29,7 +29,7 @@ permissions: {}
 env:
   STAFF_SHA: 2f91930bbe32671670bb060ab384e0b470db73e2     # pinned staff commit (S-GEN-016)
   STAFF_REPO: Diet-Companion/staff
-  RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315     # for the run log only, as in staff-review.yml
+  RECORD_STAFF_SHA: eb7bbb37e43233566bbf72369cc4980b1ee9cf33     # for the run log only, as in staff-review.yml
   CLAUDE_CODE_VERSION: 2.1.329
   # S-GEN-057 starting values for reviewer/ticket: $1 and 10 minutes. Runs bill to the operator's Claude subscription,
   # so this caps the CLI's notional API-price cost.

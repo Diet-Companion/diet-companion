@@ -84,7 +84,7 @@ env:
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
-  RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315
+  RECORD_STAFF_SHA: eb7bbb37e43233566bbf72369cc4980b1ee9cf33
   # Staff commit for the PR-round gate only (dev_pr_context.py gate), so the gate can change without moving
   # the agent's own pin.
   GATE_STAFF_SHA: c93f75b5274022eea89628d28ac55744a826643b

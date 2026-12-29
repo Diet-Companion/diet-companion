@@ -58,7 +58,7 @@ env:
   STAFF_REPO: Diet-Companion/staff
   # Staff commit for the record level only (S-DEVOPS-060): `run_record.py seal` in the write job.
   # STAFF_SHA above stays the agent's own pin; the record job fetches staff at this pin too.
-  RECORD_STAFF_SHA: 3a251505c0d4f6b9c7bfe395c880b7274002f315
+  RECORD_STAFF_SHA: eb7bbb37e43233566bbf72369cc4980b1ee9cf33
   CLAUDE_CODE_VERSION: 2.1.329
   QA_BOT_LOGIN: diet-companion-qa[bot]
   # S-QA-045 starting value: $5 and 20 minutes per test-gen run. Runs bill to the operator's Claude
